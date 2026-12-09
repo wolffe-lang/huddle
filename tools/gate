@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Every acceptance leaf for one host, with a START line and an
+`END <leaf> exit=N` line each, stopping at the first leaf that is not 0.
+
+A leaf's own output is indented two spaces, except its `FAIL ` lines, which
+stay at column 0 so a record names every red row. Linux runs in the pinned
+oracle container and adds the leaves that need GNU gzip; macOS runs the rest.
+
+    tools/gate --host linux|macos
+"""
+import argparse
+import os
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PY = ['python3', '-I']
+
+
+def leaves(host):
+    steps = [('ci-plan-test', PY + ['ci/tiers-test.py']),
+             ('toolchain-pin', PY + ['tools/fetch-toolchain', '--verify']),
+             ('format', ['.wolf-bin/wolf', 'fmt', '--check', 'src']),
+             ('vendor-den', PY + ['tools/check-vendor']),
+             ('command-build', ['tools/build', '--all'])]
+    if host == 'linux':
+        steps += [('oracle-pin', PY + ['tools/fetch-oracle', '--verify']),
+                  ('harness-self-test', PY + ['tools/oracle', '--self-test']),
+                  ('command-oracle-native', PY + ['tools/oracle', '--bin', 'target/native/huddle']),
+                  ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle'])]
+    steps += [('public-text', PY + ['tools/check-public'])]
+    return steps
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--host', choices=['linux', 'macos'], required=True)
+    args = parser.parse_args()
+    env = dict(os.environ, SHELL='/bin/sh', LC_ALL='C', WOLF_STD=str(ROOT / '.wolf-bin' / 'std'))
+    steps = leaves(args.host)
+    print('gate host=%s leaves=%d' % (args.host, len(steps)), flush=True)
+    for name, command in steps:
+        print('START ' + name, flush=True)
+        try:
+            child = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, errors='replace')
+            for line in child.stdout:
+                sys.stdout.write(line if line.startswith('FAIL ') else '  ' + line)
+                sys.stdout.flush()
+            code = child.wait()
+        except OSError as error:
+            print('FAIL %s: %s' % (name, error), flush=True)
+            code = 127
+        print('END %s exit=%d' % (name, code), flush=True)
+        if code != 0:
+            print('gate: stopped at %s' % name, flush=True)
+            return code
+    print('PASS gate host=%s leaves=%d' % (args.host, len(steps)), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
