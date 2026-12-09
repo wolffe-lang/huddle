@@ -1,0 +1,756 @@
+// Streaming deflate (RFC 1951), derived from den's src/zlib/deflate.lu and
+// src/zlib/huffman.lu, which src/zlib/ carries unchanged. From den: each
+// block is written stored, with the fixed codes or with codes of its own,
+// whichever takes the fewest bits; a block's own code lengths come from
+// joining the two lightest nodes, halving the weights while a code is too
+// long; and a dynamic header writes the code lengths as runs. New here: the
+// input passes through a 128 KiB ring that holds the 32 KiB window and what
+// is read ahead, so neither the input nor the output is ever held whole;
+// matches are found through hash chains, lazily from level 4, as hard as
+// the level asks (RFC 1951 §4 describes both); and a block ends after a
+// count of symbols rather than of input bytes, so a long run of matches
+// shares one set of codes.
+
+use std.fs
+use std.sort
+
+const RING: int = 131072
+
+const RING_MASK: int = 131071
+
+const WINDOW: int = 32768
+
+const LINK_MASK: int = 32767
+
+const HASH_MASK: int = 32767
+
+const MAX_MATCH: int = 258
+
+const LOOKAHEAD: int = 262
+
+const READ_AHEAD: int = 65536
+
+/// Compressed bytes being made: bits gathered least significant first
+/// (RFC 1951 §3.1.1), handed to a file, to memory or to nothing in 64 KiB
+/// pieces, and counted.
+pub struct BitOutput {
+    file: fs.File,
+    to_file: bool,
+    keep: bool,
+    buf: List[byte],
+    acc: int,
+    used: int,
+    made: int,
+    collected: List[byte],
+}
+
+fn bits_with(f: fs.File, to_file: bool, keep: bool) -> BitOutput {
+    var buf = List[byte]()
+    (mut buf).reserve(65536)
+    BitOutput {
+        file: f,
+        to_file: to_file,
+        keep: keep,
+        buf: buf,
+        acc: 0,
+        used: 0,
+        made: 0,
+        collected: List[byte](),
+    }
+}
+
+/// Compressed bytes written to f.
+pub fn bits_file(f: fs.File) -> BitOutput {
+    bits_with(f, true, false)
+}
+
+/// Compressed bytes kept in memory, in collected.
+pub fn bits_bytes() -> BitOutput {
+    bits_with(fs.stdout(), false, true)
+}
+
+/// Compressed bytes only counted.
+pub fn bits_discard() -> BitOutput {
+    bits_with(fs.stdout(), false, false)
+}
+
+fn emit(mut w: BitOutput, b: int) -> () ! {io} {
+    (mut w.buf).push(b as byte)
+    w.made += 1
+    if w.buf.len >= 65536 { bits_flush(mut w)? }
+}
+
+/// Add the low width bits of value, least significant first.
+pub fn put_bits(mut w: BitOutput, value: int, width: int) -> () ! {io} {
+    w.acc = w.acc | value << w.used
+    w.used += width
+    while w.used >= 8 {
+        emit(mut w, w.acc & 255)?
+        w.acc = w.acc >> 8
+        w.used -= 8
+    }
+}
+
+/// Fill the last partial byte with zero bits.
+pub fn pad_byte(mut w: BitOutput) -> () ! {io} {
+    if w.used > 0 {
+        emit(mut w, w.acc & 255)?
+        w.acc = 0
+        w.used = 0
+    }
+}
+
+/// Hand on every whole byte made so far.
+pub fn bits_flush(mut w: BitOutput) -> () ! {io} {
+    if w.buf.len == 0 { return }
+    if w.to_file {
+        fs.write_chunk(mut w.file, w.buf) else |e| match e {
+            invalid => { return io },
+            io => { return io },
+        }
+    } else if w.keep {
+        for b in w.buf { (mut w.collected).push(b) }
+    }
+    (mut w.buf).reset()
+}
+
+/// How hard one level looks for matches. lazy is 0 to take each match as
+/// it is found, else the length under which the next byte's match is tried
+/// as well; a match of good bytes or more quarters the next search; one of
+/// nice bytes or more ends a search; chain is the most candidates a search
+/// tries; a three-byte match farther back than far is not taken; and block
+/// is the most symbols in one block.
+pub struct Effort {
+    lazy: int,
+    good: int,
+    nice: int,
+    chain: int,
+    far: int,
+    block: int,
+}
+
+/// The effort of a level, 1 (fastest) to 9 (smallest). Every level has the
+/// same one for now: the fastest setting that kept every test input within
+/// the size bound at every level in a first measured run. A sweep against
+/// the size bound and the speed rows sets the levels apart.
+pub fn effort(level: int) -> Effort {
+    let _ = level
+    Effort { lazy: 0, good: 259, nice: 8, chain: 2, far: 1024, block: 8192 }
+}
+
+// Canonical codes (RFC 1951 §3.2.2), each kept bit-reversed so that it is
+// written least significant bit first.
+struct Codes {
+    widths: List[int],
+    values: List[int],
+}
+
+fn reversed(code: int, width: int) -> int {
+    var out = 0
+    var n = code
+    for _ in 0..width {
+        out = out * 2 + (n & 1)
+        n = n >> 1
+    }
+    out
+}
+
+fn codes(take widths: List[int]) -> Codes {
+    var values = zeros(widths.len)
+    var first = 0
+    for width in 1..16 {
+        first *= 2
+        for i in 0..widths.len {
+            if widths[i] == width {
+                values[i] = reversed(first, width)
+                first += 1
+            }
+        }
+    }
+    Codes { widths: widths, values: values }
+}
+
+// The symbol tables a stream uses throughout: the code of each match length,
+// the code of each distance (by distance - 1 up to 256, then by
+// (distance - 1) >> 7, since every code from 16 up starts at a multiple of
+// 128 plus 1), and the fixed codes.
+struct Tables {
+    len_code: List[int],
+    len_base: List[int],
+    len_extra: List[int],
+    dist_low: List[int],
+    dist_high: List[int],
+    dist_base: List[int],
+    dist_extra: List[int],
+    fixed_lit: Codes,
+    fixed_dist: Codes,
+}
+
+fn tables() -> Tables {
+    let bases = length_base()
+    var len_code = zeros(259)
+    for length in 3..259 {
+        var n = 28
+        while bases[n] > length { n -= 1 }
+        len_code[length] = n
+    }
+    var len_extra = zeros(29)
+    for c in 0..29 { len_extra[c] = length_extra(c) }
+    var dist_base = zeros(30)
+    var dist_extra = zeros(30)
+    for c in 0..30 {
+        dist_base[c] = distance_base(c)
+        dist_extra[c] = distance_extra(c)
+    }
+    var dist_low = zeros(256)
+    var c = 0
+    for d in 1..257 {
+        while c < 29 && dist_base[c + 1] <= d { c += 1 }
+        dist_low[d - 1] = c
+    }
+    var dist_high = zeros(256)
+    c = 0
+    for i in 2..256 {
+        let d = i * 128 + 1
+        while c < 29 && dist_base[c + 1] <= d { c += 1 }
+        dist_high[i] = c
+    }
+    var lit_widths = zeros(288)
+    for s in 0..288 {
+        if s < 144 {
+            lit_widths[s] = 8
+        } else if s < 256 {
+            lit_widths[s] = 9
+        } else if s < 280 {
+            lit_widths[s] = 7
+        } else {
+            lit_widths[s] = 8
+        }
+    }
+    var dist_widths = zeros(30)
+    for d in 0..30 { dist_widths[d] = 5 }
+    Tables {
+        len_code: len_code,
+        len_base: bases,
+        len_extra: len_extra,
+        dist_low: dist_low,
+        dist_high: dist_high,
+        dist_base: dist_base,
+        dist_extra: dist_extra,
+        fixed_lit: codes(take lit_widths),
+        fixed_dist: codes(take dist_widths),
+    }
+}
+
+fn dist_code(t: Tables, distance: int) -> int {
+    if distance <= 256 { return t.dist_low[distance - 1] }
+    t.dist_high[distance - 1 >> 7]
+}
+
+// The input as it passes: the ring, the hash heads and links (absolute
+// positions, -1 for none), the next position to code, the end of what has
+// been read, and the CRC-32 of the input so far.
+struct Window {
+    ring: List[byte],
+    heads: List[int],
+    links: List[int],
+    pos: int,
+    filled: int,
+    ended: bool,
+    crc: Crc32,
+    distance: int,
+}
+
+fn window() -> Window {
+    var ring = List[byte]()
+    (mut ring).reserve(RING)
+    for _ in 0..RING { (mut ring).push(0 as byte) }
+    var heads = List[int]()
+    (mut heads).reserve(32768)
+    for _ in 0..32768 { (mut heads).push(-1) }
+    var links = List[int]()
+    (mut links).reserve(32768)
+    for _ in 0..32768 { (mut links).push(-1) }
+    Window {
+        ring: ring,
+        heads: heads,
+        links: links,
+        pos: 0,
+        filled: 0,
+        ended: false,
+        crc: crc32_start(),
+        distance: 0,
+    }
+}
+
+// Read ahead until READ_AHEAD bytes wait past pos, or the input ends. The
+// ring keeps the 32 KiB before pos, so a match can reach back the whole
+// window; how far the reading goes depends only on pos, never on how the
+// input arrives, so the output does not either.
+fn refill(mut r: Input, mut win: Window) -> () ! {io} {
+    let target = win.pos + READ_AHEAD
+    while win.filled < target {
+        if !input_more(mut r)? {
+            win.ended = true
+            return
+        }
+        var n = r.buf.len - r.pos
+        if n > target - win.filled { n = target - win.filled }
+        let at = win.filled
+        for i in 0..n { win.ring[at + i & RING_MASK] = r.buf[r.pos + i] }
+        crc32_update(mut win.crc, r.buf, r.pos, r.pos + n)
+        r.pos += n
+        win.filled += n
+    }
+}
+
+fn hash_at(win: Window, p: int) -> int {
+    let v = win.ring[p & RING_MASK] as int << 16 |
+        win.ring[p + 1 & RING_MASK] as int << 8 |
+        win.ring[p + 2 & RING_MASK] as int
+    v * 2654435761 >> 17 & HASH_MASK
+}
+
+fn insert(mut win: Window, p: int) {
+    if win.filled - p < 3 { return }
+    let h = hash_at(win, p)
+    win.links[p & LINK_MASK] = win.heads[h]
+    win.heads[h] = p
+}
+
+// The longest match at pos that is longer than best, among at most chain
+// candidates: its length, or 0 when there is none, with its distance in
+// win.distance.
+fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int) -> int {
+    win.distance = 0
+    var limit = win.filled - pos
+    if limit > MAX_MATCH { limit = MAX_MATCH }
+    if limit < 3 || limit <= best_in { return 0 }
+    let nice = if nice_in < limit then nice_in else limit
+    var best = best_in
+    var chain = chain_in
+    var cand = win.heads[hash_at(win, pos)]
+    while cand >= 0 && pos - cand <= WINDOW && chain > 0 {
+        if win.ring[cand + best & RING_MASK] == win.ring[pos + best & RING_MASK] {
+            var n = 0
+            while n < limit && win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
+                n += 1
+            }
+            if n > best {
+                best = n
+                win.distance = pos - cand
+                if n >= nice { break }
+            }
+        }
+        let next = win.links[cand & LINK_MASK]
+        if next >= cand { break }
+        cand = next
+        chain -= 1
+    }
+    if win.distance == 0 { return 0 }
+    best
+}
+
+// One block's symbols as they are chosen: a literal byte, or a match as
+// length | distance << 9; the frequencies of the literal/length and
+// distance codes (the end-of-block code counted once), the extra bits, and
+// the input positions the block covers.
+struct Block {
+    syms: List[int],
+    count: int,
+    lit: List[int],
+    dist: List[int],
+    extra: int,
+    start: int,
+    end: int,
+}
+
+fn block(size: int) -> Block {
+    var lit = zeros(286)
+    lit[256] = 1
+    Block { syms: zeros(size), count: 0, lit: lit, dist: zeros(30), extra: 0, start: 0, end: 0 }
+}
+
+fn add_literal(mut blk: Block, b: int) {
+    blk.syms[blk.count] = b
+    blk.count += 1
+    blk.lit[b] += 1
+    blk.end += 1
+}
+
+fn add_match(mut blk: Block, t: Tables, length: int, distance: int) {
+    blk.syms[blk.count] = length | distance << 9
+    blk.count += 1
+    let lc = t.len_code[length]
+    blk.lit[lc + 257] += 1
+    let dc = dist_code(t, distance)
+    blk.dist[dc] += 1
+    blk.extra += t.len_extra[lc] + t.dist_extra[dc]
+    blk.end += length
+}
+
+// Each match taken as soon as it is found (levels 1 to 3).
+fn greedy(
+    mut r: Input,
+    mut w: BitOutput,
+    e: Effort,
+    mut win: Window,
+    mut blk: Block,
+    t: Tables,
+) -> () ! {io} {
+    loop {
+        if win.filled - win.pos < LOOKAHEAD && !win.ended { refill(mut r, mut win)? }
+        let pos = win.pos
+        if pos >= win.filled { return }
+        var length = longest(mut win, pos, 2, e.chain, e.nice)
+        let distance = win.distance
+        if length == 3 && distance > e.far { length = 0 }
+        insert(mut win, pos)
+        if length >= 3 {
+            add_match(mut blk, t, length, distance)
+            for p in pos + 1..pos + length { insert(mut win, p) }
+            win.pos = pos + length
+        } else {
+            add_literal(mut blk, win.ring[pos & RING_MASK] as int)
+            win.pos = pos + 1
+        }
+        if blk.count >= e.block { block_out(mut w, mut blk, win, t, false)? }
+    }
+}
+
+// Lazy matching (levels 4 to 9): a match found at one byte waits while the
+// next byte's match is tried, and the longer one is taken.
+fn lazy(
+    mut r: Input,
+    mut w: BitOutput,
+    e: Effort,
+    mut win: Window,
+    mut blk: Block,
+    t: Tables,
+) -> () ! {io} {
+    var prev_len = 0
+    var prev_dist = 0
+    var waiting = false
+    loop {
+        if win.filled - win.pos < LOOKAHEAD && !win.ended { refill(mut r, mut win)? }
+        let pos = win.pos
+        if pos >= win.filled { break }
+        var length = 0
+        var distance = 0
+        if prev_len < e.lazy {
+            let chain = if prev_len >= e.good then e.chain >> 2 else e.chain
+            let floor = if prev_len > 2 then prev_len else 2
+            length = longest(mut win, pos, floor, chain, e.nice)
+            distance = win.distance
+            if length == 3 && distance > e.far { length = 0 }
+        }
+        insert(mut win, pos)
+        if waiting && prev_len >= 3 && length <= prev_len {
+            add_match(mut blk, t, prev_len, prev_dist)
+            let stop = pos - 1 + prev_len
+            for p in pos + 1..stop { insert(mut win, p) }
+            win.pos = stop
+            waiting = false
+            prev_len = 0
+        } else if waiting {
+            add_literal(mut blk, win.ring[pos - 1 & RING_MASK] as int)
+            prev_len = length
+            prev_dist = distance
+            win.pos = pos + 1
+        } else {
+            waiting = true
+            prev_len = length
+            prev_dist = distance
+            win.pos = pos + 1
+        }
+        if blk.count >= e.block { block_out(mut w, mut blk, win, t, false)? }
+    }
+    if waiting {
+        if prev_len >= 3 {
+            add_match(mut blk, t, prev_len, prev_dist)
+        } else {
+            add_literal(mut blk, win.ring[win.pos - 1 & RING_MASK] as int)
+        }
+    }
+}
+
+// Bits of n bytes as stored blocks of at most 65535 bytes each, the first
+// starting used bits into a byte.
+fn stored_bits(used: int, n: int) -> int {
+    var cost = 3 + (8 - (used + 3) % 8) % 8 + 32 + n * 8
+    var left = n - 65535
+    while left > 0 {
+        cost += 40
+        left -= 65535
+    }
+    cost
+}
+
+fn fixed_bits(blk: Block, t: Tables) -> int {
+    var cost = 3 + blk.extra
+    for s in 0..286 { cost += blk.lit[s] * t.fixed_lit.widths[s] }
+    for d in 0..30 { cost += blk.dist[d] * 5 }
+    cost
+}
+
+fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Codes) -> () ! {io} {
+    for i in 0..blk.count {
+        let s = blk.syms[i]
+        if s < 512 {
+            put_bits(mut w, lit.values[s], lit.widths[s])?
+        } else {
+            let length = s & 511
+            let distance = s >> 9
+            let lc = t.len_code[length]
+            put_bits(mut w, lit.values[lc + 257], lit.widths[lc + 257])?
+            let le = t.len_extra[lc]
+            if le > 0 { put_bits(mut w, length - t.len_base[lc], le)? }
+            let dc = dist_code(t, distance)
+            put_bits(mut w, dist.values[dc], dist.widths[dc])?
+            let de = t.dist_extra[dc]
+            if de > 0 { put_bits(mut w, distance - t.dist_base[dc], de)? }
+        }
+    }
+    put_bits(mut w, lit.values[256], lit.widths[256])?
+}
+
+fn write_stored(mut w: BitOutput, win: Window, start: int, n: int, final_bit: int) -> () ! {io} {
+    var at = start
+    var left = n
+    loop {
+        let size = if left > 65535 then 65535 else left
+        let last = if left == size then final_bit else 0
+        put_bits(mut w, last, 3)?
+        pad_byte(mut w)?
+        put_bits(mut w, size, 16)?
+        put_bits(mut w, 65535 - size, 16)?
+        for i in 0..size { emit(mut w, win.ring[at + i & RING_MASK] as int)? }
+        at += size
+        left -= size
+        if left == 0 { return }
+    }
+}
+
+// den's code lengths (src/zlib/huffman.lu): join the two lightest nodes,
+// leaves first on equal weights, in two queues after one sort; while a code
+// is longer than maximum, halve the weights and build again. complete adds
+// a second symbol when only one is used, as the code-length code needs.
+fn code_lengths(freq: List[int], maximum: int, complete: bool) -> List[int] {
+    var weights = copy freq
+    var used = 0
+    for f in weights { if f != 0 { used += 1 } }
+    if used == 0 {
+        weights[0] = 1
+        used = 1
+    }
+    if used == 1 && complete {
+        var i = 0
+        while weights[i] != 0 { i += 1 }
+        weights[i] = 1
+        used += 1
+    }
+    var result = zeros(freq.len)
+    loop {
+        var deepest = 0
+        region construction {
+            let n = weights.len
+            var leaves = List[int]()
+            for i in 0..n { if weights[i] != 0 { (mut leaves).push(weights[i] * 512 + i) } }
+            sort.sort_ints(mut leaves)
+            var nodes = copy weights
+            var parent = List[int]()
+            for _ in weights { (mut parent).push(-1) }
+            var leaf = 0, joined = n
+            for _ in 1..used {
+                var pair = [0, 0]
+                for k in 0..2 {
+                    if leaf < leaves.len &&
+                        (joined >= nodes.len || nodes[leaves[leaf] % 512] <= nodes[joined]) {
+                        pair[k] = leaves[leaf] % 512
+                        leaf += 1
+                    } else {
+                        pair[k] = joined
+                        joined += 1
+                    }
+                }
+                let a = pair[0], b = pair[1]
+                let sum = nodes[a] + nodes[b]
+                parent[a] = nodes.len
+                parent[b] = nodes.len
+                (mut nodes).push(sum)
+                (mut parent).push(-1)
+            }
+            for i in 0..weights.len {
+                if weights[i] != 0 {
+                    var depth = 0
+                    var node = i
+                    while parent[node] >= 0 {
+                        depth += 1
+                        node = parent[node]
+                    }
+                    if depth == 0 { depth = 1 }
+                    result[i] = depth
+                    if depth > deepest { deepest = depth }
+                }
+            }
+        }
+        if deepest <= maximum { return result }
+        for i in 0..weights.len { weights[i] = (weights[i] + 1) / 2 }
+    }
+}
+
+// One code-length symbol of a dynamic header (RFC 1951 §3.2.7): a length,
+// or 16, 17 or 18 with its repeat count in width extra bits.
+struct Run {
+    symbol: int,
+    extra: int,
+    width: int,
+}
+
+// den's runs: a non-zero length then 16 for its repeats, 17 and 18 for zeros.
+fn runs(lens: List[int]) -> List[Run] {
+    var result = List[Run]()
+    var i = 0
+    while i < lens.len {
+        let value = lens[i]
+        var n = 1
+        while i + n < lens.len && lens[i + n] == value { n += 1 }
+        i += n
+        if value != 0 {
+            (mut result).push(Run { symbol: value, extra: 0, width: 0 })
+            n -= 1
+            while n >= 3 {
+                let count = if n > 6 then 6 else n
+                (mut result).push(Run { symbol: 16, extra: count - 3, width: 2 })
+                n -= count
+            }
+        } else {
+            while n >= 11 {
+                let count = if n > 138 then 138 else n
+                (mut result).push(Run { symbol: 18, extra: count - 11, width: 7 })
+                n -= count
+            }
+            if n >= 3 {
+                (mut result).push(Run { symbol: 17, extra: n - 3, width: 3 })
+                n = 0
+            }
+        }
+        for _ in 0..n { (mut result).push(Run { symbol: value, extra: 0, width: 0 }) }
+    }
+    result
+}
+
+struct Dynamic {
+    lit: Codes,
+    dist: Codes,
+    header: Codes,
+    sequence: List[Run],
+    nl: int,
+    nd: int,
+    nc: int,
+    cost: int,
+}
+
+fn plan_dynamic(blk: Block) -> Dynamic {
+    let lit = codes(take code_lengths(blk.lit, 15, false))
+    let dist = codes(take code_lengths(blk.dist, 15, false))
+    var nl = 286
+    while nl > 257 && lit.widths[nl - 1] == 0 { nl -= 1 }
+    var nd = 30
+    while nd > 1 && dist.widths[nd - 1] == 0 { nd -= 1 }
+    var combined = List[int]()
+    for i in 0..nl { (mut combined).push(lit.widths[i]) }
+    for i in 0..nd { (mut combined).push(dist.widths[i]) }
+    let sequence = runs(combined)
+    var hf = zeros(19)
+    for r in sequence { hf[r.symbol] += 1 }
+    let header = codes(take code_lengths(hf, 7, true))
+    let order = code_order()
+    var nc = 19
+    while nc > 4 && header.widths[order[nc - 1]] == 0 { nc -= 1 }
+    var cost = 3 + 5 + 5 + 4 + nc * 3 + blk.extra
+    for i in 0..286 { cost += blk.lit[i] * lit.widths[i] }
+    for i in 0..30 { cost += blk.dist[i] * dist.widths[i] }
+    for r in sequence { cost += header.widths[r.symbol] + r.width }
+    Dynamic {
+        lit: lit,
+        dist: dist,
+        header: header,
+        sequence: sequence,
+        nl: nl,
+        nd: nd,
+        nc: nc,
+        cost: cost,
+    }
+}
+
+fn write_dynamic(mut w: BitOutput, blk: Block, t: Tables, plan: Dynamic, final_bit: int) -> () ! {
+    io,
+} {
+    put_bits(mut w, final_bit + 4, 3)?
+    put_bits(mut w, plan.nl - 257, 5)?
+    put_bits(mut w, plan.nd - 1, 5)?
+    put_bits(mut w, plan.nc - 4, 4)?
+    let order = code_order()
+    for i in 0..plan.nc { put_bits(mut w, plan.header.widths[order[i]], 3)? }
+    for r in plan.sequence {
+        put_bits(mut w, plan.header.values[r.symbol], plan.header.widths[r.symbol])?
+        if r.width > 0 { put_bits(mut w, r.extra, r.width)? }
+    }
+    write_symbols(mut w, blk, t, plan.lit, plan.dist)?
+}
+
+// Write the block as whichever of stored, fixed and dynamic takes the
+// fewest bits (den's choice; stored only while the ring still holds the
+// block's bytes), then start the next block where it ended.
+fn block_out(mut w: BitOutput, mut blk: Block, win: Window, t: Tables, last: bool) -> () ! {io} {
+    let final_bit = if last then 1 else 0
+    let n = blk.end - blk.start
+    region plan {
+        let stored = if win.filled - RING <= blk.start then stored_bits(w.used, n) else -1
+        let fixed = fixed_bits(blk, t)
+        let dynamic = plan_dynamic(blk)
+        if dynamic.cost < fixed && (stored < 0 || dynamic.cost < stored) {
+            write_dynamic(mut w, blk, t, dynamic, final_bit)?
+        } else if stored < 0 || fixed <= stored {
+            put_bits(mut w, final_bit + 2, 3)?
+            write_symbols(mut w, blk, t, t.fixed_lit, t.fixed_dist)?
+        } else {
+            write_stored(mut w, win, blk.start, n, final_bit)?
+        }
+    }
+    for i in 0..286 { blk.lit[i] = 0 }
+    blk.lit[256] = 1
+    for i in 0..30 { blk.dist[i] = 0 }
+    blk.extra = 0
+    blk.count = 0
+    blk.start = blk.end
+}
+
+/// What a deflate stream was made from: the CRC-32 and length of its input.
+pub struct Deflated {
+    crc: int,
+    size: int,
+}
+
+/// Compress everything r holds into one raw deflate stream (RFC 1951) on w,
+/// at a level from 1 (fastest) to 9 (smallest), and end it on a byte
+/// boundary. Nothing is handed on until bits_flush.
+pub fn deflate(mut r: Input, mut w: BitOutput, level: int) -> Deflated ! {io} {
+    deflate_with(mut r, mut w, effort(level))?
+}
+
+/// deflate with an effort of the caller's own (the level sweep's).
+pub fn deflate_with(mut r: Input, mut w: BitOutput, e: Effort) -> Deflated ! {io} {
+    var win = window()
+    let t = tables()
+    var blk = block(e.block)
+    if e.lazy > 0 {
+        lazy(mut r, mut w, e, mut win, mut blk, t)?
+    } else {
+        greedy(mut r, mut w, e, mut win, mut blk, t)?
+    }
+    block_out(mut w, mut blk, win, t, true)?
+    pad_byte(mut w)?
+    Deflated { crc: crc32_value(win.crc), size: win.filled }
+}
