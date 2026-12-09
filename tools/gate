@@ -23,7 +23,8 @@ def leaves(host):
              ('toolchain-pin', PY + ['tools/fetch-toolchain', '--verify']),
              ('format', ['.wolf-bin/wolf', 'fmt', '--check', 'src']),
              ('vendor-den', PY + ['tools/check-vendor']),
-             ('command-build', ['tools/build', '--all'])]
+             ('command-build', ['tools/build', '--all']),
+             ('unit-native', PY + ['tools/check-test'])]
     if host == 'linux':
         steps += [('oracle-pin', PY + ['tools/fetch-oracle', '--verify']),
                   ('harness-self-test', PY + ['tools/oracle', '--self-test']),
