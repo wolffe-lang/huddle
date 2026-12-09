@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Compare huddle with GNU gzip 1.15, one case at a time.
+
+Each case builds the same fixtures in two fresh directories, runs the same
+command line once with GNU gzip's programs and once with huddle under the
+same names (gzip, gunzip, zcat), and compares the exit status, standard
+output, standard error and the tree left behind: names, kinds, modes, sizes,
+contents, link targets and modification times to the nanosecond. Every run
+has LC_ALL=C, TZ=UTC, SHELL=/bin/sh, umask 022 and a scratch HOME.
+
+Cases are added with the features they hold; there are none yet. The
+self-test runs GNU gzip against itself through the same engine, so the
+engine is exercised before any case exists.
+
+    tools/oracle [--bin PATH] [--only NAME] [--list] [--self-test]
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+GNU_BIN = ROOT / '.oracle' / 'gzip' / 'bin'
+WORK = ROOT / 'target' / 'oracle'
+NAMES = ('gzip', 'gunzip', 'zcat')
+T0 = 1700000000
+
+
+class Case:
+    """One comparison: fixtures, a command line, standard input."""
+
+    def __init__(self, name, argv, setup=None, stdin=b'', timeout=60):
+        self.name, self.argv, self.setup, self.stdin, self.timeout = name, argv, setup, stdin, timeout
+
+
+# The comparison cases. Later changes add them with the features they hold.
+CASES = []
+
+
+def put(directory, name, data, mtime=T0, mode=0o644):
+    path = directory / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(mode)
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def tree(directory):
+    """Everything under directory that a comparison looks at."""
+    out = {}
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            path = pathlib.Path(root) / name
+            st = os.lstat(path)
+            entry = {'mode': '%o' % st.st_mode}
+            # A directory's time is when the run touched it, never compared.
+            if not stat.S_ISDIR(st.st_mode):
+                entry['mtime_ns'] = st.st_mtime_ns
+            if stat.S_ISREG(st.st_mode):
+                entry['size'] = st.st_size
+                try:
+                    entry['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+                except OSError as error:
+                    entry['unreadable'] = error.strerror
+            elif stat.S_ISLNK(st.st_mode):
+                entry['link'] = os.readlink(path)
+            out[str(path.relative_to(directory))] = entry
+    return out
+
+
+def programs(label, binary):
+    """A directory holding gzip, gunzip and zcat for one side."""
+    if binary is None:
+        return GNU_BIN
+    names = WORK / 'names' / label
+    if names.exists():
+        shutil.rmtree(names)
+    names.mkdir(parents=True)
+    for name in NAMES:
+        (names / name).symlink_to(binary.resolve())
+    return names
+
+
+def run(case, side, bindir):
+    base = WORK / 'runs' / case.name / side
+    if base.exists():
+        subprocess.run(['chmod', '-R', 'u+rwx', str(base)], check=False)
+        shutil.rmtree(base)
+    work = base / 'work'
+    home = base / 'home'
+    work.mkdir(parents=True)
+    home.mkdir()
+    if case.setup:
+        case.setup(work)
+    env = {'PATH': '%s:/usr/bin:/bin' % bindir, 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh',
+           'HOME': str(home), 'TMPDIR': str(home)}
+    argv = [str(bindir / case.argv[0]) if case.argv[0] in NAMES else case.argv[0]] + case.argv[1:]
+    try:
+        done = subprocess.run(argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env, timeout=case.timeout)
+        status, out, err = done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired as expired:
+        status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
+    return {'status': status, 'stdout': out, 'stderr': err, 'tree': tree(work)}
+
+
+def differences(want, got):
+    found = []
+    for field in ('status', 'stdout', 'stderr', 'tree'):
+        if want[field] != got[field]:
+            found.append(field)
+    return found
+
+
+def show(value):
+    if isinstance(value, bytes):
+        return repr(value[:300]) + (' ...[%d bytes]' % len(value) if len(value) > 300 else '')
+    return json.dumps(value, sort_keys=True)[:600]
+
+
+def compare(cases, left, right, label):
+    failed = 0
+    for case in cases:
+        want = run(case, 'gnu', left)
+        got = run(case, label, right)
+        bad = differences(want, got)
+        if bad:
+            failed += 1
+            print('FAIL %s: %s differs' % (case.name, ', '.join(bad)), flush=True)
+            for field in bad:
+                print('  gnu    %s: %s' % (field, show(want[field])))
+                print('  %-6s %s: %s' % (label, field, show(got[field])))
+        else:
+            print('PASS %s' % case.name, flush=True)
+    return failed
+
+
+def self_test_cases():
+    text = b''.join(b'line %d of the self-test\n' % i for i in range(500))
+
+    def one_file(work):
+        put(work, 'a.txt', text, mode=0o640)
+
+    return [Case('self-compress-in-place', ['gzip', 'a.txt'], one_file),
+            Case('self-compress-stdout', ['gzip', '-c', 'a.txt'], one_file),
+            Case('self-missing-operand', ['gzip', 'nofile'], one_file),
+            Case('self-zcat-stdin', ['zcat'], None, stdin=subprocess.run(
+                [str(GNU_BIN / 'gzip'), '-c'], input=text, stdout=subprocess.PIPE, check=True).stdout)]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'native' / 'huddle')
+    parser.add_argument('--only')
+    parser.add_argument('--list', action='store_true')
+    parser.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    os.umask(0o022)
+    if args.list:
+        for case in CASES:
+            print(case.name)
+        return 0
+    if not (GNU_BIN / 'gzip').is_file():
+        print('FAIL oracle: GNU gzip is not staged; run tools/fetch-oracle')
+        return 1
+    if args.self_test:
+        cases = self_test_cases()
+        failed = compare(cases, GNU_BIN, GNU_BIN, 'gnu2')
+        if failed:
+            print('FAIL harness-self-test %d of %d cases' % (failed, len(cases)))
+            return 1
+        print('PASS harness-self-test %d cases' % len(cases))
+        return 0
+    if not args.bin.is_file():
+        print('FAIL oracle: huddle is not built: %s' % args.bin)
+        return 1
+    cases = [c for c in CASES if args.only is None or c.name == args.only]
+    if args.only is not None and not cases:
+        print('FAIL oracle: no case named %s' % args.only)
+        return 1
+    failed = compare(cases, GNU_BIN, programs('huddle', args.bin), 'huddle')
+    if failed:
+        print('FAIL oracle %d of %d cases' % (failed, len(cases)))
+        return 1
+    print('PASS oracle %d cases' % len(cases))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except OSError as error:
+        print('FAIL oracle: ' + str(error))
+        raise SystemExit(1)
