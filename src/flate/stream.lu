@@ -10,6 +10,8 @@ use std.fs
 /// The input ran out, or reading it failed.
 pub error ReadErrors = {truncated, io}
 
+/// Compressed bytes being read: the current chunk, the next bit in it, and
+/// how many bytes came before it.
 pub struct Input {
     file: fs.File,
     from_file: bool,
@@ -139,6 +141,8 @@ pub fn read_bit(mut r: Input) -> int ! ReadErrors {
     v
 }
 
+/// Bytes being made: the 32 KiB window, the piece not yet handed on, where
+/// it goes, and the count and CRC-32 of everything made.
 pub struct Output {
     window: List[byte],
     wpos: int,
