@@ -23,7 +23,7 @@ pub struct Report {
 }
 
 fn note(mut rep: Report, status: int, newline: bool, text: str) {
-    (mut rep.notes).push(Note { newline: newline, text: text })
+    (mut rep.notes).push(Note { newline: newline, text: copy text })
     if status == 1 || rep.status == 0 { rep.status = status }
 }
 
@@ -138,10 +138,10 @@ fn read_header(mut r: flate.Input, mut crc: flate.Crc32, name: str) -> Header ! 
     if flg & 192 != 0 {
         return Header { status: 1, text: "{name} has flags 0x{hex2(flg)} -- not supported" }
     }
-    for _ in 0..6 { header_byte(mut r, mut crc)? }
+    for _ in 0..6 { let _ = header_byte(mut r, mut crc)? }
     if flg & 4 != 0 {
         let n = header_byte(mut r, mut crc)? | header_byte(mut r, mut crc)? << 8
-        for _ in 0..n { header_byte(mut r, mut crc)? }
+        for _ in 0..n { let _ = header_byte(mut r, mut crc)? }
     }
     if flg & 8 != 0 {
         while header_byte(mut r, mut crc)? != 0 {}

@@ -13,14 +13,14 @@ use gz
 /// The name argv[0] was run by, without its directories: `gzip` for
 /// `/bin/gzip`.
 fn base_name(arg0: str) -> str {
-    fs.file_name(arg0) else arg0
+    fs.file_name(arg0) else copy arg0
 }
 
 /// The program name in messages. GNU gzip's `gunzip` and `zcat` are scripts
 /// that run `gzip`, so their messages say `gzip`; any other name is its own.
 fn message_name(name: str) -> str {
     if name == "gunzip" || name == "zcat" { return "gzip" }
-    name
+    copy name
 }
 
 fn version_text() {
@@ -166,11 +166,10 @@ fn apply(mut o: Opts, letter: str) {
     // -n, -N, -m, -M and the levels act on compression, which arrives later.
 }
 
-fn refuse(mut o: Opts, prog: str, text: str, with_try: bool) -> Opts {
+fn refuse(mut o: Opts, prog: str, text: str, with_try: bool) {
     eprint("{prog}: {text}")
     if with_try { try_help(prog) }
     o.status = 1
-    o
 }
 
 fn parse(prog: str, args: List[str], name: str) -> Opts {
@@ -190,41 +189,49 @@ fn parse(prog: str, args: List[str], name: str) -> Opts {
     var options = true
     for a in args {
         let b = a.bytes()
-        if !options || b.len < 2 || b[0] != 45 {
-            (mut o.files).push(a)
+        if !options || b.len < 2 || b[0] as int != 45 {
+            (mut o.files).push(copy a)
             continue
         }
         if a == "--" {
             options = false
             continue
         }
-        if b[1] == 45 {
-            var word = a[2..]
-            var has_value = false
-            let eq = word.find("=") else -1
-            if eq >= 0 {
-                has_value = true
-                word = word[..eq]
+        if b[1] as int == 45 {
+            var eq = -1
+            for i in 2..b.len {
+                if eq < 0 && b[i] as int == 61 { eq = i }
             }
+            let has_value = eq >= 0
+            let stop = if has_value then eq else b.len
+            let word = str_from_utf8(b[2..stop]) else ""
             var matches = List[str]()
             var exact = ""
             for n in names {
-                if n == word { exact = n }
-                if starts(n, word) { (mut matches).push(n) }
+                if n == word { exact = copy n }
+                if starts(n, word) { (mut matches).push(copy n) }
             }
             if exact != "" { matches = [exact] }
-            if matches.len == 0 { return refuse(mut o, prog, "unrecognized option '{a}'", true) }
+            if matches.len == 0 {
+                refuse(mut o, prog, "unrecognized option '{a}'", true)
+                return o
+            }
             if matches.len > 1 {
                 var list = ""
                 for m in matches { list = "{list} '--{m}'" }
-                return refuse(mut o, prog, "option '{a}' is ambiguous; possibilities:{list}", true)
+                refuse(mut o, prog, "option '{a}' is ambiguous; possibilities:{list}", true)
+                return o
             }
             let long = matches[0]
             let letter = long_short(long)
             if has_value && letter != "S" && letter != "b" {
-                return refuse(mut o, prog, "option '--{long}' doesn't allow an argument", true)
+                refuse(mut o, prog, "option '--{long}' doesn't allow an argument", true)
+                return o
             }
-            if !handled(letter) { return refuse(mut o, prog, "option --{long} is not supported yet", false) }
+            if !handled(letter) {
+                refuse(mut o, prog, "option --{long} is not supported yet", false)
+                return o
+            }
             apply(mut o, letter)
             continue
         }
@@ -234,9 +241,11 @@ fn parse(prog: str, args: List[str], name: str) -> Opts {
                 apply(mut o, letter)
             } else if letter == "S" || letter == "b" || letter == "a" || letter == "l" || letter == "r" ||
                 letter == "Z" {
-                return refuse(mut o, prog, "option -{letter} is not supported yet", false)
+                refuse(mut o, prog, "option -{letter} is not supported yet", false)
+                return o
             } else {
-                return refuse(mut o, prog, "invalid option -- '{letter}'", true)
+                refuse(mut o, prog, "invalid option -- '{letter}'", true)
+                return o
             }
         }
     }
@@ -275,25 +284,42 @@ fn decompress_stdin(prog: str, o: Opts) -> int {
     rep.status
 }
 
-fn ends(s: str, suffix: str) -> bool {
-    let a = s.bytes()
-    let b = suffix.bytes()
+fn lower_bytes(b: List[byte]) -> List[byte] {
+    var out = List[byte]()
+    for v in b {
+        if v as int >= 65 && v as int <= 90 {
+            (mut out).push((v as int + 32) as byte)
+        } else {
+            (mut out).push(v)
+        }
+    }
+    out
+}
+
+// Whether a ends with b after at least one byte that is not a slash.
+fn ends(a: List[byte], b: List[byte]) -> bool {
     if b.len >= a.len { return false }
     for i in 0..b.len {
         if a[a.len - b.len + i] != b[i] { return false }
     }
-    a[a.len - b.len - 1] != 47
+    a[a.len - b.len - 1] as int != 47
 }
 
 // The output name for a compressed name, or "" for an unknown suffix:
 // .gz -gz .z _z (any case) are removed, .tgz and .taz become .tar.
 fn plain_name(path: str) -> str {
-    let lower = path.to_lower()
+    let b = path.bytes()
+    let lower = lower_bytes(b)
     for s in [".gz", "-gz", ".z", "_z"] {
-        if ends(lower, s) { return path[..path.len - s.len] }
+        let sb = s.bytes()
+        if ends(lower, sb) { return str_from_utf8(b[0..b.len - sb.len]) else "" }
     }
     for s in [".tgz", ".taz"] {
-        if ends(lower, s) { return "{path[..path.len - s.len]}.tar" }
+        let sb = s.bytes()
+        if ends(lower, sb) {
+            let stem = str_from_utf8(b[0..b.len - sb.len]) else ""
+            return "{stem}.tar"
+        }
     }
     ""
 }
@@ -387,7 +413,7 @@ fn main() {
         process.exit(1)
         return
     }
-    var files = o.files
+    var files = copy o.files
     if files.len == 0 { files = ["-"] }
     var status = 0
     for f in files {
