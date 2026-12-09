@@ -412,7 +412,7 @@ fn decompress_file(prog: str, o: Opts, given: str) -> int {
 
 // The suffix path already has, as written in it, or "": one that
 // decompression would remove.
-fn has_suffix(path: str) -> str {
+fn suffix_of(path: str) -> str {
     let b = path.bytes()
     let lower = lower_bytes(b)
     for s in [".gz", "-gz", ".z", "_z", ".tgz", ".taz"] {
@@ -443,7 +443,7 @@ fn compress_stdin(prog: str, o: Opts) -> int {
 fn compress_file(prog: str, o: Opts, path: str) -> int {
     let info = fs.stat(path) else |e| { return open_error(prog, path, "{e}") }
     if !o.stdout && !o.force {
-        let suffix = has_suffix(path)
+        let suffix = suffix_of(path)
         if suffix != "" {
             if !o.quiet { eprint("{prog}: {path} already has {suffix} suffix -- unchanged") }
             return 0
