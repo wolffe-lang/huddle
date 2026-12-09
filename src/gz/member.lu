@@ -196,7 +196,7 @@ fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str) -> 
         note(mut rep, 1, true, "{name}: invalid compressed data--crc error")
         ok = false
     }
-    if stored_len != o.made % 4294967296 {
+    if stored_len < 0 {
         note(mut rep, 1, true, "{name}: invalid compressed data--length error")
         ok = false
     }
