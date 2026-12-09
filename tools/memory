@@ -8,7 +8,7 @@ and the length 1 (4 GiB + 1 modulo 2^32), and GNU gzip's `-t` must accept
 it. memory-4g-dc sends that member through huddle's `gzip -dc` and reads its
 output back here, counting it and checking that every byte is zero. Each
 huddle runs under /usr/bin/time, a small parent, so the peak is huddle's own
-and not inherited from this script; the same parent around /bin/true gives
+and not inherited from this script; the same parent around /usr/bin/true gives
 the floor, printed beside. Each peak must be under the limit (32 MiB).
 
     tools/memory [--bin PATH] [--gnu PATH] [--size BYTES] [--limit-kib KIB]
@@ -45,7 +45,7 @@ def peak_kib(stderr, record):
 
 def floor_kib(env):
     record = WORK / 'floor.rss'
-    done = subprocess.run(timed(['/bin/true'], record), stderr=subprocess.PIPE, env=env, check=True)
+    done = subprocess.run(timed(['/usr/bin/true'], record), stderr=subprocess.PIPE, env=env, check=True)
     return peak_kib(done.stderr, record)
 
 
