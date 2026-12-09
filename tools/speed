@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""The speed rows: huddle's CPU seconds against GNU gzip 1.15's, on the same
+host and the same input, each the minimum of several interleaved runs.
+
+speed-dc decompresses one member GNU gzip made at level 6 from a fixed,
+seeded corpus, to /dev/null, with `gzip -dc` and with `huddle -dc`. Each
+side's output must equal the corpus, and huddle's CPU time may be at most
+the bound times GNU gzip's (50 by default): a loose gate that catches a
+quadratic, not a performance target. The measured ratio is printed on a
+RATIO line in every record, so a later, tighter bound has a history to
+start from.
+
+The time is the child's own (user plus system, from wait4), so a busy host
+slows the measurement less than wall time would.
+
+    tools/speed [--bin PATH] [--gnu PATH] [--runs N] [--bound X]
+"""
+import argparse
+import hashlib
+import os
+import pathlib
+import random
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WORK = ROOT / 'target' / 'speed'
+ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh'}
+
+
+def corpus():
+    """About 70 MB: numbered text lines, noise, zeros and hexadecimal words."""
+    rand = random.Random(1)
+    text = b''.join(b'line %d of the speed corpus, with some words repeated words\n' % i for i in range(800000))
+    noise = rand.randbytes(8 * 1024 * 1024)
+    words = b' '.join(b'%x' % rand.getrandbits(20) for _ in range(1600000))
+    return text + noise + b'\0' * (8 * 1024 * 1024) + words
+
+
+def cpu(argv, path):
+    """Run argv with path on standard input and /dev/null on standard output;
+    its CPU seconds and peak resident KiB."""
+    with open(path, 'rb') as inp, open(os.devnull, 'wb') as out:
+        pid = os.posix_spawn(argv[0], argv, dict(ENV, HOME=str(WORK)),
+                             file_actions=[(os.POSIX_SPAWN_DUP2, inp.fileno(), 0),
+                                           (os.POSIX_SPAWN_DUP2, out.fileno(), 1)])
+        _, status, usage = os.wait4(pid, 0)
+    code = os.waitstatus_to_exitcode(status)
+    if code != 0:
+        raise RuntimeError('%s exited %d' % (argv[0], code))
+    rss = usage.ru_maxrss // 1024 if sys.platform == 'darwin' else usage.ru_maxrss
+    return usage.ru_utime + usage.ru_stime, rss
+
+
+def speed_dc(gnu, huddle, runs, bound):
+    data = corpus()
+    WORK.mkdir(parents=True, exist_ok=True)
+    member = WORK / 'speed-dc.gz'
+    member.write_bytes(subprocess.run([str(gnu), '-6', '-c'], input=data, stdout=subprocess.PIPE, check=True,
+                                      env=ENV).stdout)
+    want = hashlib.sha256(data).hexdigest()
+    print('speed-dc corpus bytes=%d sha256=%s member bytes=%d' % (len(data), want, member.stat().st_size))
+    for label, prog in (('gnu', gnu), ('huddle', huddle)):
+        with member.open('rb') as inp:
+            made = subprocess.run([str(prog), '-dc'], stdin=inp, stdout=subprocess.PIPE, env=ENV).stdout
+        if hashlib.sha256(made).hexdigest() != want:
+            print('FAIL speed-dc: %s -dc did not give the corpus back' % label)
+            return 1
+    times = {'gnu': [], 'huddle': []}
+    peak = {'gnu': 0, 'huddle': 0}
+    for run in range(runs):
+        for label, prog in (('gnu', gnu), ('huddle', huddle)):
+            seconds, rss = cpu([str(prog), '-dc'], member)
+            times[label].append(seconds)
+            peak[label] = max(peak[label], rss)
+            print('speed-dc run %d %s cpu=%.4f s peak=%d KiB' % (run, label, seconds, rss), flush=True)
+    member.unlink()
+    g, h = min(times['gnu']), min(times['huddle'])
+    ratio = h / g if g > 0 else float('inf')
+    print('RATIO speed-dc huddle/gnu=%.2f gnu=%.4f s huddle=%.4f s runs=%d host=%s' %
+          (ratio, g, h, runs, sys.platform))
+    if ratio > bound:
+        print('FAIL speed-dc: huddle took %.2f times GNU gzip\'s CPU (bound %g)' % (ratio, bound))
+        return 1
+    print('PASS speed-dc ratio=%.2f bound=%g' % (ratio, bound))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'release' / 'huddle')
+    parser.add_argument('--gnu', type=pathlib.Path, default=ROOT / '.oracle' / 'gzip' / 'bin' / 'gzip')
+    parser.add_argument('--runs', type=int, default=5)
+    parser.add_argument('--bound', type=float, default=50.0)
+    args = parser.parse_args()
+    for label, path in (('GNU gzip', args.gnu), ('huddle', args.bin)):
+        if not path.is_file():
+            print('FAIL speed: %s is not there: %s' % (label, path))
+            return 1
+    return speed_dc(args.gnu.resolve(), args.bin.resolve(), args.runs, args.bound)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        print('FAIL speed: %s' % error)
+        raise SystemExit(1)
