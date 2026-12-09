@@ -1,0 +1,39 @@
+//! member: false
+//! Unit rows for CRC-32: the empty input, the standard check value, the
+//! trailers GNU gzip 1.15 wrote for the same bytes, and running updates.
+
+use flate
+
+fn text(s: str) -> List[byte] {
+    s.bytes()
+}
+
+fn main() {
+    assert(flate.crc32(List[byte]()) == 0)
+    print("PASS crc32-empty")
+    assert(flate.crc32(text("123456789")) == 3421780262)
+    print("PASS crc32-check-value")
+    // Trailer CRCs GNU gzip 1.15 wrote for these inputs (probe records).
+    assert(flate.crc32(text("a")) == 3904355907)
+    var hello = List[byte]()
+    for _ in 0..100 { for b in text("hello\n") { (mut hello).push(b) } }
+    assert(flate.crc32(hello) == 2521617117)
+    var lines = List[byte]()
+    for i in 0..2000 {
+        for b in text("line {i} of the probe text, with some words repeated words\n") { (mut lines).push(b) }
+    }
+    assert(lines.len == 118890)
+    assert(flate.crc32(lines) == 853251325)
+    print("PASS crc32-gnu-trailers")
+    var c = flate.crc32_start()
+    flate.crc32_update(mut c, lines, 0, 7)
+    flate.crc32_update(mut c, lines, 7, 65536)
+    flate.crc32_update(mut c, lines, 65536, lines.len)
+    assert(flate.crc32_value(c) == 853251325)
+    print("PASS crc32-split")
+    // Every byte value once; the value Python's zlib.crc32 gives for them.
+    var high = List[byte]()
+    for v in 0..256 { (mut high).push(v as byte) }
+    assert(flate.crc32(high) == 688229491)
+    print("PASS crc32-high-bytes")
+}
