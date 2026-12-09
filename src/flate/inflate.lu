@@ -1,0 +1,195 @@
+// Streaming inflate (RFC 1951 §3.2), derived from den's src/zlib/inflate.lu,
+// which src/zlib/ carries unchanged: the same code-length checks and the
+// same canonical decoding, here reading from an Input that refills as it is
+// used and writing through an Output that keeps a 32 KiB window, so neither
+// the compressed nor the decompressed data is ever held whole.
+
+/// A stream that ends too soon, one that breaks the format, or a failed read
+/// or write.
+pub error InflateErrors = {truncated, invalid, io}
+
+struct Tree {
+    counts: List[int],
+    symbols: List[int],
+}
+
+fn zeros(n: int) -> List[int] {
+    var result = List[int]()
+    for _ in 0..n { (mut result).push(0) }
+    result
+}
+
+// Code-space accounting refuses an oversubscribed set before any lookup.
+// An incomplete set is legal only for a single one-bit data symbol, or an
+// empty distance alphabet; the code-length alphabet must be complete.
+fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {
+    var counts = zeros(16)
+    var used = 0
+    for n in lengths {
+        if n < 0 || n > 15 { return invalid }
+        if n != 0 {
+            counts[n] += 1
+            used += 1
+        }
+    }
+    var remaining = 1
+    for n in 1..16 {
+        remaining = remaining * 2 - counts[n]
+        if remaining < 0 { return invalid }
+    }
+    if remaining != 0 {
+        if !(alphabet == 2 && used == 0) && !(alphabet != 0 && used == 1 && counts[1] == 1) {
+            return invalid
+        }
+    }
+    var next = zeros(16)
+    for n in 2..16 { next[n] = next[n - 1] + counts[n - 1] }
+    var symbols = zeros(used)
+    for i in 0..lengths.len {
+        let n = lengths[i]
+        if n != 0 {
+            symbols[next[n]] = i
+            next[n] += 1
+        }
+    }
+    Tree { counts: counts, symbols: symbols }
+}
+
+fn symbol(mut r: Input, t: Tree) -> int ! InflateErrors {
+    if t.symbols.len == 0 { return invalid }
+    var code = 0, first = 0, offset = 0
+    for n in 1..16 {
+        code = code * 2 + read_bit(mut r)?
+        let delta = code - first
+        if delta >= 0 && delta < t.counts[n] { return t.symbols[offset + delta] }
+        offset += t.counts[n]
+        first = (first + t.counts[n]) * 2
+    }
+    invalid
+}
+
+// RFC 1951 §3.2.6's fixed literal/length code, read a bit at a time: 7-bit
+// codes 0-23 are 256-279, 8-bit 48-191 are 0-143 and 192-199 are 280-287,
+// 9-bit 400-511 are 144-255.
+fn fixed_symbol(mut r: Input) -> int ! InflateErrors {
+    var code = 0
+    for _ in 0..7 { code = code * 2 + read_bit(mut r)? }
+    if code < 24 { return code + 256 }
+    code = code * 2 + read_bit(mut r)?
+    if code >= 48 && code < 192 { return code - 48 }
+    if code >= 192 && code < 200 { return code - 192 + 280 }
+    code = code * 2 + read_bit(mut r)?
+    code - 400 + 144
+}
+
+fn fixed_distance(mut r: Input) -> int ! InflateErrors {
+    var code = 0
+    for _ in 0..5 { code = code * 2 + read_bit(mut r)? }
+    code
+}
+
+fn code_order() -> List[int] {
+    [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+}
+
+fn dynamic(mut r: Input) -> (Tree, Tree) ! InflateErrors {
+    let nl = read_bits(mut r, 5)? + 257
+    let nd = read_bits(mut r, 5)? + 1
+    let nc = read_bits(mut r, 4)? + 4
+    if nl > 286 { return invalid }
+    let order = code_order()
+    var code_lengths = zeros(19)
+    for i in 0..nc { code_lengths[order[i]] = read_bits(mut r, 3)? }
+    let code_tree = tree(code_lengths, 0) else |_| { return invalid }
+    var lengths = List[int]()
+    while lengths.len < nl + nd {
+        let s = symbol(mut r, code_tree)?
+        var value = s
+        var count = 1
+        if s == 16 {
+            if lengths.len == 0 { return invalid }
+            value = lengths[lengths.len - 1]
+            count = read_bits(mut r, 2)? + 3
+        } else if s == 17 {
+            value = 0
+            count = read_bits(mut r, 3)? + 3
+        } else if s == 18 {
+            value = 0
+            count = read_bits(mut r, 7)? + 11
+        }
+        if count > nl + nd - lengths.len { return invalid }
+        for _ in 0..count { (mut lengths).push(value) }
+    }
+    if lengths[256] == 0 { return invalid }
+    let lt = tree(lengths[0..nl], 1) else |_| { return invalid }
+    let dt = tree(lengths[nl..nl + nd], 2) else |_| { return invalid }
+    (lt, dt)
+}
+
+fn length_base() -> List[int] {
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+}
+
+fn length_extra(code: int) -> int {
+    if code < 8 || code == 28 { return 0 }
+    (code - 4) / 4
+}
+
+fn distance_extra(code: int) -> int {
+    if code < 4 then 0 else code / 2 - 1
+}
+
+fn distance_base(code: int) -> int {
+    if code < 4 { return code + 1 }
+    (2 + code % 2) * (1 << distance_extra(code)) + 1
+}
+
+fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> () ! InflateErrors {
+    let bases = length_base()
+    loop {
+        let s = if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?
+        if s < 256 {
+            put(mut o, s as byte)?
+        } else if s == 256 {
+            return
+        } else {
+            if s > 285 { return invalid }
+            let li = s - 257
+            let length = bases[li] + read_bits(mut r, length_extra(li))?
+            let dc = if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?
+            if dc > 29 { return invalid }
+            let distance = distance_base(dc) + read_bits(mut r, distance_extra(dc))?
+            if distance > o.made || distance > 32768 { return invalid }
+            put_back(mut o, distance, length)?
+        }
+    }
+}
+
+/// Decode one raw deflate stream from r into o, stopping after its last
+/// block; the bits after it stay in r (align, then read_byte, for a trailer).
+pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
+    loop {
+        let last = read_bits(mut r, 1)?
+        let kind = read_bits(mut r, 2)?
+        if kind == 0 {
+            align(mut r)
+            let length = read_byte(mut r)? + 256 * read_byte(mut r)?
+            let inverse = read_byte(mut r)? + 256 * read_byte(mut r)?
+            if length + inverse != 65535 { return invalid }
+            for _ in 0..length { put(mut o, read_byte(mut r)? as byte)? }
+        } else if kind == 3 {
+            return invalid
+        } else {
+            region block_tables {
+                if kind == 1 {
+                    let none = Tree { counts: List[int](), symbols: List[int]() }
+                    compressed(mut r, mut o, none, none, true)?
+                } else {
+                    let (lt, dt) = dynamic(mut r)?
+                    compressed(mut r, mut o, lt, dt, false)?
+                }
+            }
+        }
+        if last == 1 { return }
+    }
+}
