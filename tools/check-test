@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Build and run every unit program (src/*_test.lu) and require its named rows.
+
+A unit program prints `PASS <row>` for each row it holds. Every row named in
+REQUIRED must appear, from a program that exits 0; each one missing is a
+`FAIL <row>` line, so a red unit is red by name even when its program does
+not build. The native tier is the gate's; --release also runs the release tier.
+
+    tools/check-test [--release]
+"""
+import os
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+REQUIRED = {
+    'crc32_test': ['crc32-empty', 'crc32-check-value', 'crc32-gnu-trailers', 'crc32-split', 'crc32-high-bytes'],
+}
+
+
+def run_unit(name, tier, env):
+    out = ROOT / 'target' / 'tests' / tier
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / name
+    flags = ['--release'] if tier == 'release' else []
+    build = subprocess.run([str(ROOT / '.wolf-bin' / 'wolf'), 'build', '--deny-warnings'] + flags +
+                           ['src/%s.lu' % name, '-o', str(binary)], cwd=ROOT, env=env, capture_output=True, text=True)
+    if build.returncode != 0:
+        sys.stdout.write(build.stdout + build.stderr)
+        return None, 'did not build (exit %d)' % build.returncode
+    done = subprocess.run([str(binary)], cwd=out, env=env, capture_output=True, text=True, timeout=600)
+    sys.stdout.write(done.stdout)
+    if done.stderr:
+        sys.stdout.write(done.stderr)
+    rows = {line[5:].strip() for line in done.stdout.splitlines() if line.startswith('PASS ')}
+    if done.returncode != 0:
+        return rows, 'exited %d' % done.returncode
+    return rows, None
+
+
+def main():
+    tiers = ['native', 'release'] if '--release' in sys.argv[1:] else ['native']
+    subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'fetch-toolchain'), '--verify'], cwd=ROOT, check=True)
+    home = ROOT / 'target' / 'test-home'
+    home.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, SHELL='/bin/sh', HOME=str(home), TMPDIR=str(home), WOLF_STD=str(ROOT / '.wolf-bin' / 'std'))
+    found = sorted(p.stem for p in (ROOT / 'src').glob('*_test.lu'))
+    bad = 0
+    for extra in sorted(set(found) - set(REQUIRED)):
+        print('FAIL unit-%s: a unit program with no required rows' % extra)
+        bad += 1
+    count = 0
+    for tier in tiers:
+        for name, rows in sorted(REQUIRED.items()):
+            got, problem = (set(), 'is missing') if name not in found else run_unit(name, tier, env)
+            got = got or set()
+            for row in rows:
+                count += 1
+                if row not in got or problem:
+                    print('FAIL %s [%s %s]: %s' % (row, tier, name, problem or 'no PASS line'))
+                    bad += 1
+    if bad:
+        print('FAIL check-test %d of %d rows' % (bad, count))
+        return 1
+    print('PASS check-test %d rows on %s' % (count, ', '.join(tiers)))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
