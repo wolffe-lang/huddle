@@ -19,8 +19,21 @@ after another through a streaming inflate that holds 64 KiB of input and a
 gzip 1.15's own members at levels 1, 6 and 9 seven ways each, with the
 length error as GNU gzip reports it.
 
-Compression, listings (`-l`), `-v`, `-r`, `-S`, `-N` and the other options
-are not there yet: each is refused by name, with status 1.
+huddle compresses: `gzip FILE` in place (the mode and both times kept, `-k`
+to keep the input, `-f` to overwrite), `-c`, standard input, levels `-1` to
+`-9` with `--fast` and `--best`, and `-n`, `-N`, `-m` and `-M` for the name
+and time in the header. The streaming deflate holds a 128 KiB ring (the
+32 KiB window and what is read ahead), never the whole data; a 4 GiB member
+is made and read back in a few MiB. Each level's match search comes from a
+measured sweep: the fastest setting tried whose output on every sweep input
+stays within the size bound below, and no larger in total than GNU gzip's
+at the same level. The sweep's inputs were the comparison corpus, part of
+the speed corpus, the pinned toolchain's standard library sources and a
+slice of its compiler binary. GNU gzip reads every member huddle writes
+back to the input, with header and trailer bytes equal to its own.
+
+Listings (`-l`), `-v`'s report, `-r`, `-S` and the other options are not
+there yet: each is refused by name, with status 1.
 
 ## What matching GNU gzip means here
 
@@ -83,10 +96,16 @@ dated package snapshot):
 
 `tools/gate --host macos` runs the leaves that need no oracle.
 `tools/speed` compares huddle's CPU time with GNU gzip's on the same host
-(`gzip -dc` of one large member, the least of five runs each) and prints the
-ratio; the gate allows at most 50 times GNU gzip's, a loose bound that
-catches a quadratic slowdown, not a performance target.
-`tools/oracle --only NAME` runs one comparison case. `tools/probe` records GNU
+(`gzip -dc` of one large member, and compressing at levels 1, 6 and 9, the
+least of five runs each) and prints each ratio; the gate allows at most 50
+times GNU gzip's, a loose bound that catches a quadratic slowdown, not a
+performance target. `tools/memory` compresses 4 GiB and one byte of zeros
+through a pipe and decompresses the member through another, and holds
+huddle's peak resident size under 32 MiB each way; it runs in the full tier
+(`tools/gate --host linux --tier full`).
+`tools/oracle --only NAME` (or `--prefix TEXT`) runs one comparison case (or
+those whose names start so); compressed output is compared by rule, as
+described above, and the size rows print each level's totals. `tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
 CI builds that image with no network: every package it installs is a file of
@@ -110,7 +129,10 @@ RFC 1950, 1951 and 1952; GNU gzip's manual and `--help`; POSIX.1-2024
 FreeBSD's `usr.bin/gzip` (BSD-2) and toybox's `gzip.c` and `lib/deflate.c`
 (0BSD). No gzip, zlib, gnulib or busybox source is read; the release tarball
 is a build input only. The codec in `src/zlib/` is den's, copied unchanged
-at a pinned commit and checked by `tools/check-vendor`.
+at a pinned commit and checked by `tools/check-vendor`; it is the reference
+the unit rows compare against. huddle's own streaming inflate and deflate in
+`src/flate/` are derived from it, and the deflate's level settings come from
+huddle's own measurements, not from another program's table.
 
 ## Licence
 
