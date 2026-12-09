@@ -5,8 +5,9 @@
 A leaf's own output is indented two spaces, except its `FAIL ` lines, which
 stay at column 0 so a record names every red row. Linux runs in the pinned
 oracle container and adds the leaves that need GNU gzip; macOS runs the rest.
+The full tier adds the 4 GiB memory rows on Linux.
 
-    tools/gate --host linux|macos
+    tools/gate --host linux|macos [--tier pr|full]
 """
 import argparse
 import os
@@ -18,7 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PY = ['python3', '-I']
 
 
-def leaves(host):
+def leaves(host, tier):
     steps = [('ci-plan-test', PY + ['ci/tiers-test.py']),
              ('toolchain-pin', PY + ['tools/fetch-toolchain', '--verify']),
              ('format', ['.wolf-bin/wolf', 'fmt', '--check', 'src']),
@@ -31,6 +32,8 @@ def leaves(host):
                   ('command-oracle-native', PY + ['tools/oracle', '--bin', 'target/native/huddle']),
                   ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle']),
                   ('speed', PY + ['tools/speed', '--bin', 'target/release/huddle'])]
+        if tier == 'full':
+            steps += [('memory-4g', PY + ['tools/memory', '--bin', 'target/release/huddle'])]
     steps += [('public-text', PY + ['tools/check-public'])]
     return steps
 
@@ -38,10 +41,11 @@ def leaves(host):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--host', choices=['linux', 'macos'], required=True)
+    parser.add_argument('--tier', choices=['pr', 'full'], default='pr')
     args = parser.parse_args()
     env = dict(os.environ, SHELL='/bin/sh', LC_ALL='C', WOLF_STD=str(ROOT / '.wolf-bin' / 'std'))
-    steps = leaves(args.host)
-    print('gate host=%s leaves=%d' % (args.host, len(steps)), flush=True)
+    steps = leaves(args.host, args.tier)
+    print('gate host=%s tier=%s leaves=%d' % (args.host, args.tier, len(steps)), flush=True)
     for name, command in steps:
         print('START ' + name, flush=True)
         try:

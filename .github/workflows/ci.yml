@@ -99,7 +99,9 @@ jobs:
       - name: Stage the verified compiler and the signed oracle
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle /bin/sh -ec 'umask 022; python3 -I tools/fetch-toolchain; python3 -I tools/fetch-oracle'
       - name: Execute every Linux gate leaf
-        run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/gate --host linux 2>&1 | tee target/gate-linux.log
+        env:
+          TIER: ${{ needs.plan.outputs.tier }}
+        run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/gate --host linux --tier "$TIER" 2>&1 | tee target/gate-linux.log
       - name: Probe GNU gzip 1.15 (observations of the oracle, not a verdict)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/probe --out target/probe
@@ -139,7 +141,9 @@ jobs:
       - name: Stage the complete pinned toolchain
         run: python3 -I tools/fetch-toolchain
       - name: Execute every macOS gate leaf
-        run: mkdir -p target && python3 -I tools/gate --host macos 2>&1 | tee target/gate-macos.log
+        env:
+          TIER: ${{ needs.plan.outputs.tier }}
+        run: mkdir -p target && python3 -I tools/gate --host macos --tier "$TIER" 2>&1 | tee target/gate-macos.log
       - name: Retain the gate's evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
