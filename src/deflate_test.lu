@@ -1,0 +1,137 @@
+//! member: false
+//! Unit rows for the streaming deflate: what it makes inflates back to its
+//! input at every level, through this program's inflate and den's; the
+//! bytes do not depend on how the input arrives; it counts and checksums
+//! its input; matches reach across the window and the ring; incompressible
+//! input is stored, a long run is short, and an empty input is the one
+//! fixed block GNU gzip writes.
+
+use flate
+use zlib
+
+fn lcg_bytes(n: int, seed: int) -> List[byte] {
+    var out = List[byte]()
+    var x = seed
+    for _ in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        (mut out).push((x >> 16 & 255) as byte)
+    }
+    out
+}
+
+fn text_bytes(n: int) -> List[byte] {
+    var out = List[byte]()
+    var i = 0
+    while out.len < n {
+        for b in "line {i} of the unit text, with some words repeated words\n".bytes() {
+            if out.len < n { (mut out).push(b) }
+        }
+        i += 1
+    }
+    out
+}
+
+fn joined(a: List[byte], b: List[byte]) -> List[byte] {
+    var out = copy a
+    for v in b { (mut out).push(v) }
+    out
+}
+
+fn same(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn zeros_of(n: int) -> List[byte] {
+    var out = List[byte]()
+    for _ in 0..n { (mut out).push(0 as byte) }
+    out
+}
+
+fn packed(data: List[byte], level: int, chunk: int) -> List[byte] ! {io} {
+    var input = flate.input_bytes(data, chunk)
+    var out = flate.bits_bytes()
+    let _ = flate.deflate(mut input, mut out, level)?
+    flate.bits_flush(mut out)?
+    out.collected
+}
+
+fn inflated(stream: List[byte]) -> List[byte] ! flate.InflateErrors {
+    var input = flate.input_bytes(stream, 65536)
+    var out = flate.output_bytes()
+    flate.inflate(mut input, mut out)?
+    flate.output_flush(mut out)?
+    out.collected
+}
+
+// Both inflates give data back from the level's stream.
+fn round_trip(data: List[byte], level: int) -> bool {
+    let stream = packed(data, level, 65536) else |_| { return false }
+    let mine = inflated(stream) else |_| { return false }
+    let den = zlib.inflate_raw(stream, data.len) else |_| { return false }
+    same(mine, data) && same(den.data, data)
+}
+
+fn main() {
+    let text = text_bytes(70000)
+    let noise = lcg_bytes(50000, 7)
+    var corpus = List[List[byte]]()
+    (mut corpus).push(List[byte]())
+    (mut corpus).push(lcg_bytes(1, 3))
+    (mut corpus).push(text_bytes(1000))
+    (mut corpus).push(copy text)
+    (mut corpus).push(copy noise)
+    (mut corpus).push(zeros_of(100000))
+    (mut corpus).push(joined(joined(text, noise), zeros_of(40000)))
+    for level in 1..10 {
+        for data in corpus { assert(round_trip(data, level)) }
+    }
+    print("PASS deflate-round-trip")
+    let small = joined(text_bytes(9000), lcg_bytes(3000, 5))
+    for level in [1, 4, 6, 9] {
+        let whole = packed(small, level, 65536) else |_| { assert(false); return }
+        for chunk in [1, 3, 4096] {
+            let split = packed(small, level, chunk) else |_| { assert(false); return }
+            assert(same(split, whole))
+        }
+    }
+    print("PASS deflate-chunks")
+    var input = flate.input_bytes(text, 1000)
+    var sink = flate.bits_discard()
+    let got = flate.deflate(mut input, mut sink, 6) else |_| { assert(false); return }
+    assert(got.size == text.len)
+    assert(got.crc == flate.crc32(text))
+    assert(sink.made > 0 && sink.made < text.len / 4)
+    print("PASS deflate-count")
+    // A block of noise again after 32,000 bytes of other noise (a match that
+    // reaches across most of the window), then far past the 128 KiB ring.
+    let block = lcg_bytes(700, 11)
+    let wide = joined(
+        joined(block, lcg_bytes(32000, 13)),
+        joined(block, joined(lcg_bytes(140000, 17), joined(block, text_bytes(150000)))),
+    )
+    for level in [1, 6, 9] { assert(round_trip(wide, level)) }
+    print("PASS deflate-window")
+    let random = lcg_bytes(200000, 19)
+    for level in [1, 6, 9] {
+        let stream = packed(random, level, 65536) else |_| { assert(false); return }
+        assert(stream.len <= random.len + random.len / 1000)
+        assert(round_trip(random, level))
+    }
+    print("PASS deflate-stored")
+    let run = zeros_of(1048576)
+    for level in [1, 6, 9] {
+        let stream = packed(run, level, 65536) else |_| { assert(false); return }
+        assert(stream.len < 2100)
+        assert(round_trip(run, level))
+    }
+    print("PASS deflate-long-run")
+    for level in 1..10 {
+        let stream = packed(List[byte](), level, 65536) else |_| { assert(false); return }
+        assert(same(stream, [3 as byte, 0 as byte]))
+    }
+    print("PASS deflate-empty")
+}
