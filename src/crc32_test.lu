@@ -20,7 +20,9 @@ fn main() {
     assert(flate.crc32(hello) == 2521617117)
     var lines = List[byte]()
     for i in 0..2000 {
-        for b in text("line {i} of the probe text, with some words repeated words\n") { (mut lines).push(b) }
+        for b in text("line {i} of the probe text, with some words repeated words\n") {
+            (mut lines).push(b)
+        }
     }
     assert(lines.len == 118890)
     assert(flate.crc32(lines) == 853251325)
