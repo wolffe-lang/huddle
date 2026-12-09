@@ -31,6 +31,8 @@ jobs:
           persist-credentials: false
       - name: Test tier selection and verdicts
         run: python3 -I ci/tiers-test.py
+      - name: Test the oracle image's fetch budget
+        run: python3 -I ci/oracle-image-test.py
       - name: Select real execution legs
         id: plan
         env:
@@ -39,7 +41,8 @@ jobs:
   linux:
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # The image step's 125 minutes, plus 60 for staging, the gate and the uploads.
+    timeout-minutes: 185
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -60,7 +63,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/oracle-image
           key: huddle-oracle-image-${{ hashFiles('ci/oracle.Containerfile', 'ci/bootstrap/*', 'ci/apt-retry') }}
+      # Worst case of the fetch ladder in ci/oracle.Containerfile: 6600 s (110 min),
+      # plus 12.5 min for the base image, the local install, the layer export and
+      # the image save, so an exhausted ladder ends in its FETCH-FAILURE exit 75
+      # before this timeout. ci/oracle-image-test.py holds the two together.
       - name: Restore or build the dated package snapshot image (package fetch)
+        timeout-minutes: 125
         run: python3 -I ci/oracle-image --cache "$RUNNER_TEMP/oracle-image"
       - name: Save the oracle image for later runs
         if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
