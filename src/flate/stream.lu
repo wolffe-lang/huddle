@@ -1,0 +1,221 @@
+// The bounded buffers the codec reads and writes through. An Input hands out
+// bits and bytes from one chunk at a time, refilled from a file (or, for the
+// unit rows, from bytes in memory) only once every byte before is used. An
+// Output keeps the last 32 KiB it made as the window back-references read,
+// and hands what it makes to a file, to memory or to nothing in 64 KiB
+// pieces, with the running CRC-32 and count.
+
+use std.fs
+
+/// The input ran out, or reading it failed.
+pub error ReadErrors = {truncated, io}
+
+pub struct Input {
+    file: fs.File,
+    from_file: bool,
+    data: List[byte],
+    at: int,
+    chunk: int,
+    buf: List[byte],
+    pos: int,
+    bit: int,
+    taken: int,
+    ended: bool,
+}
+
+fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Input {
+    var buf = List[byte]()
+    (mut buf).reserve(chunk)
+    Input {
+        file: f,
+        from_file: from_file,
+        data: data,
+        at: 0,
+        chunk: chunk,
+        buf: buf,
+        pos: 0,
+        bit: 0,
+        taken: 0,
+        ended: false,
+    }
+}
+
+/// Bytes read from f, chunk at a time.
+pub fn input_file(f: fs.File, chunk: int) -> Input {
+    input_with(f, true, List[byte](), chunk)
+}
+
+/// The bytes of data, handed out chunk at a time as a file's would be.
+pub fn input_bytes(data: List[byte], chunk: int) -> Input {
+    input_with(fs.stdin(), false, data, chunk)
+}
+
+// The next chunk into buf, once every byte of the last is used; false at
+// the end of the input.
+fn refill(mut r: Input) -> bool ! {io} {
+    if r.ended { return false }
+    var n = 0
+    if r.from_file {
+        n = fs.read_into(mut r.file, mut r.buf, r.chunk) else |e| match e {
+            eof => { 0 },
+            io => { return io },
+        }
+    } else {
+        (mut r.buf).reset()
+        n = r.data.len - r.at
+        if n > r.chunk { n = r.chunk }
+        for i in 0..n { (mut r.buf).push(r.data[r.at + i]) }
+        r.at += n
+    }
+    if n == 0 {
+        r.ended = true
+        return false
+    }
+    r.taken += n
+    r.pos = 0
+    r.bit = 0
+    true
+}
+
+/// Whether a byte is left, reading the next chunk when this one is used.
+pub fn input_more(mut r: Input) -> bool ! {io} {
+    if r.pos < r.buf.len { return true }
+    refill(mut r)?
+}
+
+/// Bytes of the input used so far, a partly used byte counted.
+pub fn input_consumed(r: Input) -> int {
+    r.taken - r.buf.len + r.pos + (if r.bit > 0 then 1 else 0)
+}
+
+/// Skip to the next whole byte.
+pub fn align(mut r: Input) {
+    if r.bit != 0 {
+        r.pos += 1
+        r.bit = 0
+    }
+}
+
+/// The next whole byte; the input must be at a byte boundary (align).
+pub fn read_byte(mut r: Input) -> int ! ReadErrors {
+    if !input_more(mut r)? { return truncated }
+    let v = r.buf[r.pos] as int
+    r.pos += 1
+    v
+}
+
+/// The next width bits, least significant first (RFC 1951 §3.1.1).
+pub fn read_bits(mut r: Input, width: int) -> int ! ReadErrors {
+    var value = 0
+    var shift = 0
+    while shift < width {
+        if r.pos >= r.buf.len {
+            if !refill(mut r)? { return truncated }
+        }
+        let avail = 8 - r.bit
+        let n = if width - shift < avail then width - shift else avail
+        value = value | (r.buf[r.pos] as int >> r.bit & (1 << n) - 1) << shift
+        r.bit += n
+        if r.bit == 8 {
+            r.pos += 1
+            r.bit = 0
+        }
+        shift += n
+    }
+    value
+}
+
+/// The next single bit.
+pub fn read_bit(mut r: Input) -> int ! ReadErrors {
+    if r.pos >= r.buf.len {
+        if !refill(mut r)? { return truncated }
+    }
+    let v = r.buf[r.pos] as int >> r.bit & 1
+    r.bit += 1
+    if r.bit == 8 {
+        r.pos += 1
+        r.bit = 0
+    }
+    v
+}
+
+pub struct Output {
+    window: List[byte],
+    wpos: int,
+    made: int,
+    buf: List[byte],
+    file: fs.File,
+    to_file: bool,
+    keep: bool,
+    crc: Crc32,
+    collected: List[byte],
+}
+
+fn output_with(f: fs.File, to_file: bool, keep: bool) -> Output {
+    var window = List[byte]()
+    (mut window).reserve(32768)
+    for _ in 0..32768 { (mut window).push(0 as byte) }
+    var buf = List[byte]()
+    (mut buf).reserve(65536)
+    Output {
+        window: window,
+        wpos: 0,
+        made: 0,
+        buf: buf,
+        file: f,
+        to_file: to_file,
+        keep: keep,
+        crc: crc32_start(),
+        collected: List[byte](),
+    }
+}
+
+/// Output written to f.
+pub fn output_file(f: fs.File) -> Output {
+    output_with(f, true, false)
+}
+
+/// Output kept in memory, in collected.
+pub fn output_bytes() -> Output {
+    output_with(fs.stdout(), false, true)
+}
+
+/// Output only counted and checksummed (for -t).
+pub fn output_discard() -> Output {
+    output_with(fs.stdout(), false, false)
+}
+
+/// Make one byte.
+pub fn put(mut o: Output, b: byte) -> () ! {io} {
+    o.window[o.wpos] = b
+    o.wpos = o.wpos + 1 & 32767
+    o.made += 1
+    (mut o.buf).push(b)
+    if o.buf.len >= 65536 { output_flush(mut o)? }
+}
+
+/// Make length bytes again from distance bytes back; the caller has checked
+/// the distance against what was made.
+pub fn put_back(mut o: Output, distance: int, length: int) -> () ! {io} {
+    var from = o.wpos - distance + 32768 & 32767
+    for _ in 0..length {
+        let b = o.window[from]
+        put(mut o, b)?
+        from = from + 1 & 32767
+    }
+}
+
+/// Hand on everything made so far.
+pub fn output_flush(mut o: Output) -> () ! {io} {
+    if o.buf.len == 0 { return }
+    crc32_update(mut o.crc, o.buf, 0, o.buf.len)
+    if o.to_file {
+        fs.write_chunk(mut o.file, o.buf) else |e| match e {
+            invalid => { return io },
+            io => { return io },
+        }
+    } else if o.keep {
+        for b in o.buf { (mut o.collected).push(b) }
+    }
+    (mut o.buf).reset()
+}
