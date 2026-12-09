@@ -287,7 +287,7 @@ fn window() -> Window {
 // ring keeps the 32 KiB before pos, so a match can reach back the whole
 // window; how far the reading goes depends only on pos, never on how the
 // input arrives, so the output does not either.
-fn refill(mut r: Input, mut win: Window) -> () ! {io} {
+fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
     let target = win.pos + READ_AHEAD
     while win.filled < target {
         if !input_more(mut r)? {
@@ -399,7 +399,7 @@ fn greedy(
     t: Tables,
 ) -> () ! {io} {
     loop {
-        if win.filled - win.pos < LOOKAHEAD && !win.ended { refill(mut r, mut win)? }
+        if win.filled - win.pos < LOOKAHEAD && !win.ended { read_ahead(mut r, mut win)? }
         let pos = win.pos
         if pos >= win.filled { return }
         var length = longest(mut win, pos, 2, e.chain, e.nice)
@@ -432,7 +432,7 @@ fn lazy(
     var prev_dist = 0
     var waiting = false
     loop {
-        if win.filled - win.pos < LOOKAHEAD && !win.ended { refill(mut r, mut win)? }
+        if win.filled - win.pos < LOOKAHEAD && !win.ended { read_ahead(mut r, mut win)? }
         let pos = win.pos
         if pos >= win.filled { break }
         var length = 0
