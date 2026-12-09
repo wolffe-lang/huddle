@@ -1,0 +1,53 @@
+// CRC-32 as RFC 1952 §8 describes it in prose: the polynomial
+// x^32+x^26+x^23+x^22+x^16+x^12+x^11+x^10+x^8+x^7+x^5+x^4+x^2+x+1, each byte
+// taken least significant bit first (so the polynomial reads 0xEDB88320),
+// the register preset to all ones and complemented at the end. Written from
+// that description; the RFC's sample code is not copied.
+
+/// A running CRC-32: crc32_start, then crc32_update over the bytes in order,
+/// then crc32_value.
+pub struct Crc32 {
+    table: List[int],
+    register: int,
+}
+
+/// The remainder table for one byte at a time: entry n is n's register
+/// after eight shifts.
+fn table() -> List[int] {
+    var t = List[int]()
+    (mut t).reserve(256)
+    for n in 0..256 {
+        var c = n
+        for _ in 0..8 {
+            c = if c & 1 == 1 then 0xEDB88320 ^ c >> 1 else c >> 1
+        }
+        (mut t).push(c)
+    }
+    t
+}
+
+/// A CRC-32 over no bytes yet.
+pub fn crc32_start() -> Crc32 {
+    Crc32 { table: table(), register: 0xFFFFFFFF }
+}
+
+/// Feed data[from..to] to c.
+pub fn crc32_update(mut c: Crc32, data: List[byte], from: int, to: int) {
+    var r = c.register
+    for i in from..to {
+        r = c.table[(r ^ data[i] as int) & 255] ^ r >> 8
+    }
+    c.register = r
+}
+
+/// The CRC-32 of the bytes fed so far, as an unsigned 32-bit value.
+pub fn crc32_value(c: Crc32) -> int {
+    c.register ^ 0xFFFFFFFF
+}
+
+/// The CRC-32 of data, whole.
+pub fn crc32(data: List[byte]) -> int {
+    var c = crc32_start()
+    crc32_update(mut c, data, 0, data.len)
+    crc32_value(c)
+}
