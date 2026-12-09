@@ -93,7 +93,10 @@ fn main() {
     // A block of noise repeated after 32,000 bytes of other noise: matches
     // reach back across most of the window, and the ring wraps.
     let block = lcg_bytes(700, 11)
-    let wide = joined(joined(block, lcg_bytes(32000, 13)), joined(block, joined(lcg_bytes(40000, 17), block)))
+    let wide = joined(
+        joined(block, lcg_bytes(32000, 13)),
+        joined(block, joined(lcg_bytes(40000, 17), block)),
+    )
     assert(agrees(wide, 1, 4096))
     print("PASS inflate-window")
     let packed = zlib.deflate_raw(text, 1, 200000) else |_| { assert(false); return }
@@ -123,10 +126,29 @@ fn main() {
     }
     print("PASS inflate-truncated")
     assert(kind([7 as byte]) == "invalid")
-    assert(kind([1 as byte, 5 as byte, 0 as byte, 0 as byte, 0 as byte, 104 as byte, 101 as byte, 108 as byte, 108 as byte, 111 as byte]) == "invalid")
+    assert(
+        kind(
+            [
+                1 as byte,
+                5 as byte,
+                0 as byte,
+                0 as byte,
+                0 as byte,
+                104 as byte,
+                101 as byte,
+                108 as byte,
+                108 as byte,
+                111 as byte,
+            ],
+        ) ==
+            "invalid",
+    )
     assert(kind([75 as byte, 4 as byte, 18 as byte, 0 as byte]) == "invalid")
     print("PASS inflate-invalid")
-    let ab = inflate_all([75 as byte, 76 as byte, 2 as byte, 0 as byte], 1) else |_| { assert(false); return }
+    let ab = inflate_all([75 as byte, 76 as byte, 2 as byte, 0 as byte], 1) else |_| {
+        assert(false)
+        return
+    }
     assert(same(ab, "ab".bytes()))
     print("PASS inflate-fixed")
 }
