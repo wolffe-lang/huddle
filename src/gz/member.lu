@@ -1,0 +1,204 @@
+// Reading gzip members (RFC 1952 §2.3) through the streaming inflate: the
+// header and its checks, each member's CRC-32 and length against what was
+// made, members one after another, and what may follow the last. What goes
+// wrong is returned as notes in GNU gzip 1.15's words; the caller adds the
+// program name and prints them.
+
+use std.fs
+use flate
+
+/// One message: its text after "PROGRAM: ", and whether GNU gzip starts it
+/// on a new line.
+pub struct Note {
+    newline: bool,
+    text: str,
+}
+
+/// What reading one input came to: status 0, 1 (an error) or 2 (a warning),
+/// the messages in order, and the bytes made.
+pub struct Report {
+    status: int,
+    notes: List[Note],
+    made: int,
+}
+
+fn note(mut rep: Report, status: int, newline: bool, text: str) {
+    (mut rep.notes).push(Note { newline: newline, text: text })
+    if status == 1 || rep.status == 0 { rep.status = status }
+}
+
+fn hex2(v: int) -> str {
+    let digits = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    (mut out).push(digits[v >> 4 & 15])
+    (mut out).push(digits[v & 15])
+    str_from_utf8(out) else "??"
+}
+
+fn hex4(v: int) -> str {
+    "{hex2(v >> 8 & 255)}{hex2(v & 255)}"
+}
+
+// One header byte, counted into the header CRC.
+fn header_byte(mut r: flate.Input, mut crc: flate.Crc32) -> int ! flate.ReadErrors {
+    let v = flate.read_byte(mut r)?
+    flate.crc32_update(mut crc, [v as byte], 0, 1)
+    v
+}
+
+fn read_le(mut r: flate.Input, n: int) -> int ! flate.ReadErrors {
+    var v = 0
+    for i in 0..n { v = v | flate.read_byte(mut r)? << 8 * i }
+    v
+}
+
+/// Decode every member of r, writing what they make to out (or only
+/// counting it, for -t). name is the input's name in messages; verbose adds
+/// the trailing-zero note GNU gzip prints under -v.
+pub fn decode(mut r: flate.Input, out: fs.File, write: bool, name: str, verbose: bool) -> Report {
+    var rep = Report { status: 0, notes: List[Note](), made: 0 }
+    var first = true
+    loop {
+        // Between members: the end, zero bytes, or what follows.
+        let more = flate.input_more(mut r) else |_| {
+            note(mut rep, 1, true, "{name}: read error")
+            return rep
+        }
+        if !more {
+            if first { note(mut rep, 1, true, "{name}: unexpected end of file") }
+            return rep
+        }
+        var crc = flate.crc32_start()
+        let id1 = header_byte(mut r, mut crc) else |_| { return rep }
+        if !first && id1 == 0 {
+            // Zero bytes to the end are padding; anything else after them is garbage.
+            var garbage = false
+            loop {
+                let more2 = flate.input_more(mut r) else |_| { false }
+                if !more2 { break }
+                let v = flate.read_byte(mut r) else |_| { 0 }
+                if v != 0 { garbage = true }
+            }
+            if garbage {
+                note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
+            } else if verbose {
+                note(mut rep, 2, true, "{name}: decompression OK, trailing zero bytes ignored")
+            }
+            return rep
+        }
+        let id2 = header_byte(mut r, mut crc) else |_| {
+            if first || id1 == 31 {
+                note(mut rep, 1, true, "{name}: unexpected end of file")
+            } else {
+                note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
+            }
+            return rep
+        }
+        if id1 != 31 || id2 != 139 {
+            if first {
+                note(mut rep, 1, true, "{name}: not in gzip format")
+            } else {
+                note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
+            }
+            return rep
+        }
+        let header = read_header(mut r, mut crc, name) else |e| match e {
+            truncated => {
+                note(mut rep, 1, true, "{name}: unexpected end of file")
+                return rep
+            },
+            io => {
+                note(mut rep, 1, true, "{name}: read error")
+                return rep
+            },
+        }
+        if header.text != "" {
+            note(mut rep, header.status, false, header.text)
+            if header.status == 1 { return rep }
+        }
+        var o = if write then flate.output_file(out) else flate.output_discard()
+        let ok = body(mut r, mut o, mut rep, name)
+        rep.made += o.made
+        if !ok { return rep }
+        first = false
+    }
+}
+
+// The header after ID1 and ID2; text names a refusal (status 1) or a note.
+struct Header {
+    status: int,
+    text: str,
+}
+
+fn read_header(mut r: flate.Input, mut crc: flate.Crc32, name: str) -> Header ! flate.ReadErrors {
+    let cm = header_byte(mut r, mut crc)?
+    if cm != 8 { return Header { status: 1, text: "{name}: unknown method {cm} -- not supported" } }
+    let flg = header_byte(mut r, mut crc)?
+    if flg & 32 != 0 { return Header { status: 1, text: "{name} is encrypted -- not supported" } }
+    if flg & 192 != 0 {
+        return Header { status: 1, text: "{name} has flags 0x{hex2(flg)} -- not supported" }
+    }
+    for _ in 0..6 { header_byte(mut r, mut crc)? }
+    if flg & 4 != 0 {
+        let n = header_byte(mut r, mut crc)? | header_byte(mut r, mut crc)? << 8
+        for _ in 0..n { header_byte(mut r, mut crc)? }
+    }
+    if flg & 8 != 0 {
+        while header_byte(mut r, mut crc)? != 0 {}
+    }
+    if flg & 16 != 0 {
+        while header_byte(mut r, mut crc)? != 0 {}
+    }
+    if flg & 2 != 0 {
+        let computed = flate.crc32_value(crc) & 65535
+        let stored = read_le(mut r, 2)?
+        if stored != computed {
+            return Header {
+                status: 1,
+                text: "{name}: header checksum 0x{hex4(stored)} != computed checksum 0x{hex4(computed)}",
+            }
+        }
+    }
+    Header { status: 0, text: "" }
+}
+
+// One member's deflate stream and trailer; false when reading must stop.
+fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str) -> bool {
+    flate.inflate(mut r, mut o) else |e| match e {
+        truncated => {
+            note(mut rep, 1, true, "{name}: unexpected end of file")
+            return false
+        },
+        invalid => {
+            note(mut rep, 1, true, "{name}: invalid compressed data--format violated")
+            return false
+        },
+        io => {
+            note(mut rep, 1, true, "{name}: write error")
+            return false
+        },
+    }
+    flate.output_flush(mut o) else |_| {
+        note(mut rep, 1, true, "{name}: write error")
+        return false
+    }
+    flate.align(mut r)
+    let stored_crc = read_le(mut r, 4) else |_| {
+        note(mut rep, 1, true, "{name}: unexpected end of file")
+        return false
+    }
+    let stored_len = read_le(mut r, 4) else |_| {
+        note(mut rep, 1, true, "{name}: unexpected end of file")
+        return false
+    }
+    var ok = true
+    if stored_crc != flate.crc32_value(o.crc) {
+        note(mut rep, 1, true, "{name}: invalid compressed data--crc error")
+        ok = false
+    }
+    if stored_len != o.made % 4294967296 {
+        note(mut rep, 1, true, "{name}: invalid compressed data--length error")
+        ok = false
+    }
+    ok
+}
