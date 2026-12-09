@@ -239,7 +239,11 @@ fn parse(prog: str, args: List[str], name: str) -> Opts {
             let letter = str_from_utf8([b[k]]) else "?"
             if handled(letter) {
                 apply(mut o, letter)
-            } else if letter == "S" || letter == "b" || letter == "a" || letter == "l" || letter == "r" ||
+            } else if letter == "S" ||
+                letter == "b" ||
+                letter == "a" ||
+                letter == "l" ||
+                letter == "r" ||
                 letter == "Z" {
                 refuse(mut o, prog, "option -{letter} is not supported yet", false)
                 return o
@@ -372,7 +376,11 @@ fn decompress_file(prog: str, o: Opts, given: str) -> int {
         return 1
     }
     fs.set_mode(out, info.mode & 4095) else |_| {}
-    fs.set_times(out, fs.time(info.atime_s, info.atime_ns), fs.time(info.mtime_s, info.mtime_ns)) else |_| {}
+    fs.set_times(
+        out,
+        fs.time(info.atime_s, info.atime_ns),
+        fs.time(info.mtime_s, info.mtime_ns),
+    ) else |_| {}
     if !o.keep {
         fs.remove(path) else |e| { return open_error(prog, path, "{e}") }
     }
