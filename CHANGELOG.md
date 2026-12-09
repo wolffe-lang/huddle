@@ -2,6 +2,14 @@
 
 ## Unreleased — 0.1.0
 
+- Compress: `gzip FILE`, `-c`, `-k`, `-f`, standard input, `-1` to `-9`,
+  `--fast`, `--best`, `-n`, `-N`, `-m` and `-M`, through a streaming deflate
+  derived from den's, with each level's search set by a measured sweep.
+  Members carry GNU gzip's header and trailer bytes and GNU gzip reads them
+  back; each deflate stream is within ceil(1.03 × GNU gzip's) + 16 bytes on
+  the test corpus at every level. Speed rows for compressing at levels 1, 6
+  and 9 and 4 GiB memory rows for both directions join the gate.
+
 - Decompress: `gunzip`, `zcat`, `gzip -d`, `-c`, `-k` and `-t`, through a
   streaming inflate derived from den's and a CRC-32 written from RFC 1952.
   Members follow one another; the trailer's CRC-32 and length are checked
