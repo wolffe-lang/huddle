@@ -1,0 +1,1080 @@
+#!/usr/bin/env python3
+"""Black-box observations of GNU gzip 1.15, the pinned build.
+
+Runs each case in a fresh directory under a scratch HOME with LC_ALL=C and
+TZ=UTC, and records the command line, exit status, standard output, standard
+error and the directory after the run (names, modes, times, sizes, digests,
+gzip header fields), one JSON line per case. These are observations of the
+oracle alone, for review: they are not comparisons and never a verdict on
+huddle. No GNU source is read; the program is run, never opened.
+
+Covers options and the GZIP variable, headers written, names, times and
+modes, suffixes, members and trailing data, damaged input, listings, files
+that are not plain, terminals (a pty), an interrupt written into a pty as
+0x03, other input formats, sizes at each level against zlib's, and a
+4 GiB + 1 byte stream (--no-big leaves it out).
+
+    tools/probe [--out DIR] [--only PREFIX[,PREFIX]] [--no-big]
+"""
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import pty
+import random
+import resource
+import select
+import shutil
+import stat
+import string
+import struct
+import subprocess
+import sys
+import time
+import zipfile
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BIN = str(ROOT / '.oracle' / 'gzip' / 'bin')
+P = str(ROOT / 'target' / 'probe')
+W = P + '/work'
+HOME = P + '/home'
+TMP = P + '/tmp'
+ENV = {'PATH': BIN + ':/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh',
+       'HOME': HOME, 'TMPDIR': TMP}
+# Peak resident size and elapsed time of one command, in the host's own words.
+TIME = ['/usr/bin/time', '-l'] if platform.system() == 'Darwin' else ['/usr/bin/time', '-f', '%e s %M KiB']
+T0 = 1700000000
+T1 = 1600000000
+ONLY = None
+NOBIG = False
+RESULTS = []
+
+TEXT = b''.join(b'line %d of the probe text, with some words repeated words\n' % i for i in range(2000))
+SMALL = b'hello\n' * 100
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def gzhead(b):
+    """Header and trailer fields of a gzip member at the start of b."""
+    if len(b) < 10 or b[:2] != b'\x1f\x8b':
+        return None
+    h = {'cm': b[2], 'flg': b[3], 'mtime': struct.unpack('<I', b[4:8])[0], 'xfl': b[8], 'os': b[9]}
+    p = 10
+    try:
+        if b[3] & 4:
+            n = struct.unpack('<H', b[p:p + 2])[0]
+            h['extra'] = b[p + 2:p + 2 + n].hex()
+            p += 2 + n
+        if b[3] & 8:
+            e = b.index(b'\0', p)
+            h['name'] = b[p:e].decode('latin-1')
+            p = e + 1
+        if b[3] & 16:
+            e = b.index(b'\0', p)
+            h['comment'] = b[p:e].decode('latin-1')
+            p = e + 1
+        if b[3] & 2:
+            h['hcrc'] = struct.unpack('<H', b[p:p + 2])[0]
+            p += 2
+    except (ValueError, struct.error):
+        h['header_truncated'] = True
+    h['header_len'] = p
+    if len(b) >= p + 8:
+        h['trailer_crc'] = '%08x' % struct.unpack('<I', b[-8:-4])[0]
+        h['trailer_isize'] = struct.unpack('<I', b[-4:])[0]
+    return h
+
+
+def show(b):
+    if b is None:
+        return None
+    if b[:2] == b'\x1f\x8b':
+        return {'gzip': gzhead(b), 'len': len(b), 'sha256': sha(b), 'hex': b[:48].hex()}
+    if len(b) <= 3000:
+        try:
+            return b.decode('utf-8')
+        except UnicodeDecodeError:
+            return {'hex': b.hex()}
+    return {'len': len(b), 'sha256': sha(b), 'head': b[:120].decode('latin-1')}
+
+
+def listing(d):
+    out = {}
+    for root, dirs, files in os.walk(d, followlinks=False):
+        dirs.sort()
+        for n in sorted(dirs + files):
+            p = os.path.join(root, n)
+            rel = os.path.relpath(p, d)
+            st = os.lstat(p)
+            e = {'mode': '%o' % st.st_mode, 'mtime': st.st_mtime_ns // 10**9, 'mtime_ns': st.st_mtime_ns % 10**9,
+                 'nlink': st.st_nlink}
+            if stat.S_ISREG(st.st_mode):
+                e['size'] = st.st_size
+                try:
+                    b = open(p, 'rb').read()
+                except OSError as err:
+                    e['unreadable'] = str(err.strerror)
+                    b = None
+                if b is not None:
+                    e['sha256'] = sha(b)
+                    g = gzhead(b)
+                    if g:
+                        e['gzip'] = g
+            elif stat.S_ISLNK(st.st_mode):
+                e['link'] = os.readlink(p)
+            out[rel] = e
+    return out
+
+
+def fresh(name):
+    d = os.path.join(W, name)
+    if os.path.exists(d):
+        subprocess.run(['chmod', '-R', 'u+rwx', d])
+        shutil.rmtree(d)
+    os.makedirs(d)
+    return d
+
+
+def put(d, name, data, mtime=T0, mode=0o644):
+    p = os.path.join(d, name)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'wb') as f:
+        f.write(data)
+    os.chmod(p, mode)
+    os.utime(p, (mtime, mtime))
+    return p
+
+
+def want(name):
+    return ONLY is None or any(name.startswith(o) for o in ONLY)
+
+
+def run(name, argv, d, stdin=None, env=None, note=None, timeout=60, files=True):
+    if not want(name):
+        return None
+    e = dict(ENV)
+    if env:
+        e.update(env)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    try:
+        r = subprocess.run(argv, cwd=d, input=stdin if stdin is not None else b'',
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e, timeout=timeout)
+        status, so, se = r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired as t:
+        status, so, se = 'timeout', t.stdout or b'', t.stderr or b''
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    rec = {'case': name, 'argv': argv, 'env': env or {}, 'status': status, 'stdout': show(so),
+           'stderr': se.decode('utf-8', 'replace'),
+           'cpu_s': round((after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime), 4)}
+    if note:
+        rec['note'] = note
+    if files:
+        rec['after'] = listing(d)
+    RESULTS.append(rec)
+    return rec
+
+
+def run_pty(name, argv, d, stdin_pty=False, stdout_pty=False, stdin_bytes=b'', answer=None, env=None, note=None):
+    """A case with a terminal on stdin and/or stdout: a pty from openpty."""
+    if not want(name):
+        return None
+    e = dict(ENV)
+    if env:
+        e.update(env)
+    m, s = pty.openpty()
+    rfd = None
+    if stdin_pty:
+        sin = s
+    else:
+        rfd, wfd = os.pipe()
+        os.write(wfd, stdin_bytes)
+        os.close(wfd)
+        sin = rfd
+    sout = s if stdout_pty else subprocess.PIPE
+    p = subprocess.Popen(argv, cwd=d, stdin=sin, stdout=sout, stderr=subprocess.PIPE, env=e)
+    os.close(s)
+    if rfd is not None:
+        os.close(rfd)
+    got = b''
+    answered = False
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        rl, _, _ = select.select([m], [], [], 0.3)
+        if rl:
+            try:
+                chunk = os.read(m, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            got += chunk
+        if answer is not None and not answered and time.time() > deadline - 13:
+            os.write(m, answer)
+            answered = True
+        if p.poll() is not None and not rl:
+            break
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    so = p.stdout.read() if p.stdout else b''
+    se = p.stderr.read()
+    os.close(m)
+    rec = {'case': name, 'argv': argv, 'env': env or {}, 'status': p.returncode, 'pty_bytes': show(got),
+           'stdout': show(so), 'stderr': se.decode('utf-8', 'replace'),
+           'stdin_pty': stdin_pty, 'stdout_pty': stdout_pty, 'answer': answer.decode() if answer else None,
+           'after': listing(d)}
+    if note:
+        rec['note'] = note
+    RESULTS.append(rec)
+    return rec
+
+
+def gzbytes(data, level=6, extra_args=()):
+    """A member made by the oracle itself from standard input."""
+    r = subprocess.run([BIN + '/gzip', '-%d' % level, '-c', '-n'] + list(extra_args), input=data,
+                       stdout=subprocess.PIPE, env=ENV, check=True)
+    return r.stdout
+
+
+def raw_deflate(data, level=9):
+    c = zlib.compressobj(level, zlib.DEFLATED, -15)
+    return c.compress(data) + c.flush()
+
+
+def craft(deflate, crc, isize, flags=0, mtime=0, xfl=0, os_=3, name=None, comment=None, extra=None, hcrc=None):
+    h = bytes([0x1f, 0x8b, 8, flags]) + struct.pack('<I', mtime) + bytes([xfl, os_])
+    if flags & 4:
+        h += struct.pack('<H', len(extra)) + extra
+    if flags & 8:
+        h += name + b'\0'
+    if flags & 16:
+        h += comment + b'\0'
+    if flags & 2:
+        h += struct.pack('<H', (zlib.crc32(h) & 0xffff) if hcrc is None else hcrc)
+    return h + deflate + struct.pack('<II', crc & 0xffffffff, isize & 0xffffffff)
+
+
+def member(data, **kw):
+    return craft(raw_deflate(data), zlib.crc32(data), len(data), **kw)
+
+
+class Bits:
+    def __init__(self):
+        self.v = 0
+        self.n = 0
+        self.out = bytearray()
+
+    def put(self, value, width):
+        self.v |= value << self.n
+        self.n += width
+        while self.n >= 8:
+            self.out.append(self.v & 255)
+            self.v >>= 8
+            self.n -= 8
+
+    def huff(self, code, width):
+        r = 0
+        for _ in range(width):
+            r = r * 2 + (code & 1)
+            code >>= 1
+        self.put(r, width)
+
+    def fixed_lit(self, s):
+        if s < 144:
+            self.huff(0x30 + s, 8)
+        elif s < 256:
+            self.huff(0x190 + s - 144, 9)
+        elif s < 280:
+            self.huff(s - 256, 7)
+        else:
+            self.huff(0xC0 + s - 280, 8)
+
+    def done(self):
+        if self.n:
+            self.out.append(self.v & 255)
+        return bytes(self.out)
+
+
+def cases_identity():
+    d = fresh('v')
+    put(d, 'a.txt', TEXT)
+    run('v-version', ['gzip', '--version'], d, files=False)
+    run('v-V', ['gzip', '-V'], d, files=False)
+    run('v-L', ['gzip', '-L'], d, files=False)
+    run('v-license', ['gzip', '--license'], d, files=False)
+    run('v-gunzip-version', ['gunzip', '--version'], d, files=False)
+    run('v-zcat-version', ['zcat', '--version'], d, files=False)
+    run('v-help', ['gzip', '--help'], d, files=False)
+    run('v-h', ['gzip', '-h'], d, files=False)
+    run('v-gunzip-help', ['gunzip', '--help'], d, files=False)
+    run('v-zcat-help', ['zcat', '--help'], d, files=False)
+    run('v-gunzip-h', ['gunzip', '-h'], d, files=False)
+    run('v-badopt', ['gzip', '-x'], d, files=False)
+    run('v-badlong', ['gzip', '--frob'], d, files=False)
+    run('v-ambig', ['gzip', '--s', 'a.txt'], d, files=False)
+    run('v-noarg-S', ['gzip', '-S'], d, files=False)
+    run('v-gunzip-badopt', ['gunzip', '-x'], d, files=False)
+    run('v-zcat-badopt', ['zcat', '-x'], d, files=False)
+    run('v-help-and-bad', ['gzip', '--help', '-x'], d, files=False)
+    run('v-version-arg', ['gzip', '--version=3'], d, files=False)
+    run('v-abbrev-stdout', ['gzip', '--stdo', 'a.txt'], d, files=False)
+    run('v-abbrev-dec', ['gzip', '--dec', '--stdout', '-'], d, stdin=gzbytes(SMALL), files=False)
+    for lv in ['-0', '-10', '-19', '--fast', '--best', '-1', '-9']:
+        run('v-level' + lv, ['gzip', lv, '-c', 'a.txt'], d, files=False)
+    run('v-levels-last-1-9', ['gzip', '-1', '-9', '-c', 'a.txt'], d, files=False)
+    run('v-levels-last-9-1', ['gzip', '-9', '-1', '-c', 'a.txt'], d, files=False)
+    run('v-dashdash', ['gzip', '-c', '--', '-x'], d, files=False)
+    put(d, '-x', SMALL)
+    run('v-dashdash-file', ['gzip', '-c', '--', '-x'], d, files=False)
+    for o in ['--rsyncable', '--synchronous', '-a', '--ascii', '-M', '--no-time', '-b', '-Z', '--lzw', '-m']:
+        run('v-other' + o, ['gzip', o, '-c', 'a.txt'], d, files=False)
+
+
+def cases_header():
+    for lv in range(1, 10):
+        d = fresh('h-L%d' % lv)
+        put(d, 'a.txt', TEXT, mode=0o640)
+        run('h-L%d' % lv, ['gzip', '-%d' % lv, 'a.txt'], d)
+    d = fresh('h-default')
+    put(d, 'a.txt', TEXT, mode=0o640)
+    run('h-default', ['gzip', 'a.txt'], d)
+    d = fresh('h-n')
+    put(d, 'a.txt', TEXT)
+    run('h-n', ['gzip', '-n', 'a.txt'], d)
+    d = fresh('h-N')
+    put(d, 'a.txt', TEXT)
+    run('h-N', ['gzip', '-N', 'a.txt'], d)
+    d = fresh('h-stdin')
+    run('h-stdin', ['gzip'], d, stdin=TEXT)
+    run('h-stdin-dash', ['gzip', '-'], d, stdin=TEXT)
+    run('h-stdin-N', ['gzip', '-N'], d, stdin=TEXT)
+    run('h-empty-stdin', ['gzip'], d, stdin=b'')
+    run('h-empty-stdin-9', ['gzip', '-9'], d, stdin=b'')
+    run('h-empty-stdin-1', ['gzip', '-1'], d, stdin=b'')
+    run('h-one-byte', ['gzip'], d, stdin=b'a')
+    d = fresh('h-c')
+    put(d, 'a.txt', TEXT)
+    put(d, 'empty', b'')
+    put(d, 'sub/b.txt', SMALL)
+    run('h-c', ['gzip', '-c', 'a.txt'], d)
+    run('h-cn', ['gzip', '-cn', 'a.txt'], d)
+    run('h-c-empty', ['gzip', '-c', 'empty'], d)
+    run('h-c-path', ['gzip', '-c', 'sub/b.txt'], d)
+    run('h-c-two', ['gzip', '-c', 'a.txt', 'sub/b.txt'], d)
+    d = fresh('h-mtime')
+    put(d, 'zero', SMALL, mtime=0)
+    put(d, 'neg', SMALL, mtime=-5)
+    put(d, 'big', SMALL, mtime=2**32 + 5)
+    put(d, 'max', SMALL, mtime=2**32 - 1)
+    p = put(d, 'frac', SMALL)
+    os.utime(p, ns=(T0 * 10**9 + 999999999, T0 * 10**9 + 999999999))
+    for n in ['zero', 'neg', 'big', 'max', 'frac']:
+        run('h-mtime-' + n, ['gzip', '-c', n], d, files=False)
+    d = fresh('h-inplace-mtime')
+    p = put(d, 'frac', SMALL, mode=0o600)
+    os.utime(p, ns=(T1 * 10**9 + 123456789, T0 * 10**9 + 987654321))
+    run('h-inplace-mtime', ['gzip', 'frac'], d, note='atime T1.123456789, mtime T0.987654321')
+    d = fresh('h-longname')
+    put(d, 'n' * 250, SMALL)
+    run('h-longname', ['gzip', 'n' * 250], d)
+    run('h-longname-d', ['gzip', '-d', 'n' * 250 + '.gz'], d)
+    d = fresh('h-utf8name')
+    put(d, 'café.txt', SMALL)
+    run('h-utf8name', ['gzip', 'café.txt'], d)
+
+
+def cases_decompress():
+    g = gzbytes(TEXT)
+    named = member(TEXT, flags=8, name=b'orig.txt', mtime=T0)
+    d = fresh('d-basic')
+    put(d, 'a.txt', TEXT, mode=0o640)
+    subprocess.run([BIN + '/gzip', 'a.txt'], cwd=d, env=ENV, check=True)
+    os.utime(os.path.join(d, 'a.txt.gz'), (T1, T1))
+    run('d-basic', ['gunzip', 'a.txt.gz'], d, note='.gz mtime T1, header mtime T0, mode 0640')
+    for nm, args in [('d-default', []), ('d-N', ['-N']), ('d-n', ['-n']), ('d-Nk', ['-N', '-k'])]:
+        d = fresh(nm)
+        put(d, 'x.gz', named, mtime=T1, mode=0o600)
+        run(nm, ['gunzip'] + args + ['x.gz'], d, note='FNAME orig.txt, header mtime T0, file mtime T1')
+    for nm, fname in [('d-N-dotdot', b'../evil.txt'), ('d-N-slash', b'sub/evil.txt'), ('d-N-abs', None),
+                      ('d-N-empty', b''), ('d-N-dot', b'.'), ('d-N-latin1', b'caf\xe9.txt')]:
+        d = fresh(nm)
+        os.makedirs(os.path.join(d, 'sub'))
+        if fname is None:
+            # Absolute, but inside this case's own directory: honoured it
+            # lands in sub/, stripped it lands beside x.gz.
+            fname = (d + '/sub/abs-evil.txt').encode()
+        put(d, 'x.gz', member(SMALL, flags=8, name=fname, mtime=T0), mtime=T1)
+        run(nm, ['gunzip', '-N', 'x.gz'], d)
+    d = fresh('d-N-mtime0')
+    put(d, 'x.gz', member(SMALL, flags=8, name=b'orig.txt', mtime=0), mtime=T1)
+    run('d-N-mtime0', ['gunzip', '-N', 'x.gz'], d)
+    d = fresh('d-stream')
+    put(d, 'a.gz', g)
+    run('d-c', ['gunzip', '-c', 'a.gz'], d, files=False)
+    run('d-zcat', ['zcat', 'a.gz'], d, files=False)
+    run('d-dc', ['gzip', '-dc', 'a.gz'], d, files=False)
+    run('d-stdin', ['gunzip'], d, stdin=g, files=False)
+    run('d-zcat-stdin', ['zcat'], d, stdin=g, files=False)
+    run('d-zcat-dash', ['zcat', '-'], d, stdin=g, files=False)
+    run('d-zcat-two', ['zcat', 'a.gz', 'a.gz'], d, files=False)
+    d = fresh('d-v')
+    put(d, 'a.gz', g)
+    run('d-v', ['gunzip', '-v', 'a.gz'], d)
+    d = fresh('d-vk')
+    put(d, 'a.gz', g)
+    run('d-vk', ['gunzip', '-vk', 'a.gz'], d)
+    d = fresh('d-vc')
+    put(d, 'a.gz', g)
+    run('d-vc', ['gunzip', '-vc', 'a.gz'], d)
+    d = fresh('d-f-plain')
+    put(d, 'plain', b'not compressed\n')
+    put(d, 'mixed.gz', g + b'tail bytes\n')
+    run('d-zcat-f-plain', ['zcat', '-f', 'plain'], d, files=False)
+    run('d-dcf-plain', ['gzip', '-dcf', 'plain'], d, files=False)
+    run('d-zcat-plain', ['zcat', 'plain'], d, files=False)
+    run('d-dcf-stdin-plain', ['gzip', '-dcf'], d, stdin=b'plain on stdin\n', files=False)
+    run('d-dcf-mixed', ['gzip', '-dcf', 'mixed.gz'], d, files=False)
+    run('d-gunzip-f-plain', ['gunzip', '-f', 'plain'], d)
+
+
+def cases_suffix():
+    g = gzbytes(SMALL)
+    for nm, fn in [('s-tgz', 'x.tgz'), ('s-taz', 'x.taz'), ('s-dashgz', 'x-gz'), ('s-z', 'x.z'), ('s-underz', 'x_z'),
+                   ('s-Z', 'x.Z'), ('s-GZ', 'x.GZ'), ('s-Tgz', 'x.TGZ'), ('s-gz', 'x.gz'), ('s-unknown', 'x.foo'),
+                   ('s-dotgz-only', '.gz'), ('s-gz-dir', 'dir.gz/x.gz')]:
+        d = fresh(nm)
+        put(d, fn, g)
+        run(nm, ['gunzip', fn], d)
+    d = fresh('s-S')
+    put(d, 'x.foo', g)
+    run('s-S-d', ['gunzip', '-S', '.foo', 'x.foo'], d)
+    d = fresh('s-S-c')
+    put(d, 'a.txt', SMALL)
+    run('s-S-c', ['gzip', '-S', '.zz', 'a.txt'], d)
+    d = fresh('s-S-empty')
+    put(d, 'a.txt', SMALL)
+    run('s-S-empty', ['gzip', '-S', '', 'a.txt'], d)
+    d = fresh('s-S-empty-d')
+    put(d, 'a.txt.gz', g)
+    run('s-S-empty-d', ['gunzip', '-S', '', 'a.txt.gz'], d)
+    d = fresh('s-S-long')
+    put(d, 'a.txt', SMALL)
+    run('s-S-long', ['gzip', '-S', '.' + 'z' * 40, 'a.txt'], d)
+    run('s-S-slash', ['gzip', '-S', '/z', 'a.txt'], d)
+    run('s-S-nodot', ['gzip', '-S', 'zz', 'a.txt'], d)
+    run('s-suffix-long', ['gzip', '--suffix=.q', 'a.txt'], d)
+    for nm, fn, args in [('s-already', 'x.gz', []), ('s-already-tgz', 'x.tgz', []), ('s-already-S', 'x.zz', ['-S', '.zz']),
+                         ('s-already-z', 'x.z', []), ('s-already-dashgz', 'x-gz', []), ('s-already-f', 'x.gz', ['-f'])]:
+        d = fresh(nm)
+        put(d, fn, SMALL)
+        run(nm, ['gzip'] + args + [fn], d)
+    d = fresh('s-implicit')
+    put(d, 'x.gz', g)
+    run('s-implicit', ['gunzip', 'x'], d)
+    d = fresh('s-implicit-z')
+    put(d, 'x.z', g)
+    run('s-implicit-z', ['gunzip', 'x'], d)
+    d = fresh('s-implicit-zcat')
+    put(d, 'x.gz', g)
+    run('s-implicit-zcat', ['zcat', 'x'], d, files=False)
+    run('s-nofile-gunzip', ['gunzip', 'nofile'], d, files=False)
+    run('s-nofile-zcat', ['zcat', 'nofile'], d, files=False)
+    run('s-nofile-gzip', ['gzip', 'nofile'], d, files=False)
+    run('s-nofile-multi', ['gzip', '-c', 'nofile', 'x.gz'], d, files=False)
+
+
+def cases_members():
+    a = gzbytes(TEXT)
+    b = gzbytes(SMALL, 9)
+    empty = gzbytes(b'')
+    variants = [('m-two', a + b), ('m-zeros', a + b'\0' * 1024), ('m-zeros-1', a + b'\0'),
+                ('m-garbage', a + b'garbage\n'), ('m-magic2', a + b'\x1f\x8b'), ('m-magic1', a + b'\x1f'),
+                ('m-magic-bad-method', a + b'\x1f\x8b\x07\x00' + b'\0' * 20), ('m-empty-member', a + empty),
+                ('m-zeros-then-member', a + b'\0' * 16 + b), ('m-member-then-garbage', a + b + b'xyz'),
+                ('m-garbage-then-member', a + b'xyz' + b)]
+    for nm, data in variants:
+        d = fresh(nm)
+        put(d, 'x.gz', data)
+        put(d, 'y.gz', data)
+        run(nm + '-dc', ['gzip', '-dc', 'x.gz'], d, files=False)
+        run(nm + '-dcv', ['gzip', '-dcv', 'x.gz'], d, files=False)
+        run(nm + '-dcq', ['gzip', '-dcq', 'x.gz'], d, files=False)
+        run(nm + '-t', ['gzip', '-t', 'x.gz'], d, files=False)
+        run(nm + '-tv', ['gzip', '-tv', 'x.gz'], d, files=False)
+        run(nm + '-l', ['gzip', '-l', 'x.gz'], d, files=False)
+        run(nm + '-stdin', ['gzip', '-d'], d, stdin=data, files=False)
+        run(nm + '-inplace', ['gunzip', 'y.gz'], d)
+
+
+def cases_corrupt():
+    g = gzbytes(TEXT)
+    hl = 10
+    crcflip = bytearray(g)
+    crcflip[-8] ^= 1
+    isize1 = bytearray(g)
+    isize1[-4] = (isize1[-4] + 1) & 255
+    both = bytearray(crcflip)
+    both[-4] = (both[-4] + 1) & 255
+    defl = bytearray(g)
+    defl[hl + 40] ^= 0x55
+    bt3 = craft(bytes([0x07]), 0, 0)
+    stlen = craft(bytes([0x01]) + struct.pack('<HH', 5, 0) + b'hello', zlib.crc32(b'hello'), 5)
+    bw = Bits()
+    bw.put(1, 1)
+    bw.put(1, 2)
+    bw.fixed_lit(ord('a'))
+    bw.fixed_lit(257)
+    bw.huff(4, 5)
+    bw.put(0, 1)
+    bw.fixed_lit(256)
+    far = craft(bw.done(), 0, 0)
+    fhcrc_good = member(SMALL, flags=2)
+    fhcrc_bad = member(SMALL, flags=2, hcrc=0x1234)
+    fextra = member(SMALL, flags=4, extra=b'AB\x02\x00hi')
+    fcomment = member(SMALL, flags=16, comment=b'a comment')
+    allflags = member(SMALL, flags=2 | 4 | 8 | 16, extra=b'AB\x02\x00hi', name=b'n.txt', comment=b'c')
+    fextra_trunc = craft(b'', 0, 0, flags=4, extra=b'')[:10] + struct.pack('<H', 1000) + b'xx'
+    variants = [
+        ('c-crc', bytes(crcflip)), ('c-isize', bytes(isize1)), ('c-both', bytes(both)), ('c-deflate', bytes(defl)),
+        ('c-trunc-5', g[:5]), ('c-trunc-10', g[:10]), ('c-trunc-mid', g[:len(g) // 2]), ('c-trunc-8', g[:-8]),
+        ('c-trunc-1', g[:-1]), ('c-trunc-4', g[:-4]), ('c-notgz', b'this is not gzip data\n'), ('c-empty', b''),
+        ('c-1byte', b'\x1f'), ('c-magic-only', b'\x1f\x8b'), ('c-method7', g[:2] + b'\x07' + g[3:]),
+        ('c-flag20', g[:3] + b'\x20' + g[4:]), ('c-flag40', g[:3] + b'\x40' + g[4:]), ('c-flag80', g[:3] + b'\x80' + g[4:]),
+        ('c-btype3', bt3), ('c-stored-len', stlen), ('c-far', far), ('c-fhcrc-good', fhcrc_good),
+        ('c-fhcrc-bad', fhcrc_bad), ('c-fextra', fextra), ('c-fcomment', fcomment), ('c-allflags', allflags),
+        ('c-fextra-trunc', fextra_trunc), ('c-os-ff', g[:9] + b'\xff' + g[10:]), ('c-xfl-ff', g[:8] + b'\xff' + g[9:]),
+        ('c-pack-magic', b'\x1f\x1e' + b'\0' * 20), ('c-lzh-magic', b'\x1f\xa0' + b'\0' * 20),
+        ('c-lzw-magic', b'\x1f\x9d\x10' + b'\0' * 20), ('c-zip-magic', b'PK\x03\x04' + b'\0' * 40),
+    ]
+    for nm, data in variants:
+        d = fresh(nm)
+        put(d, 'x.gz', data)
+        run(nm + '-dc', ['gzip', '-dc', 'x.gz'], d, files=False)
+        run(nm + '-t', ['gzip', '-t', 'x.gz'], d, files=False)
+        run(nm + '-tv', ['gzip', '-tv', 'x.gz'], d, files=False)
+        run(nm + '-l', ['gzip', '-l', 'x.gz'], d, files=False)
+        run(nm + '-lv', ['gzip', '-lv', 'x.gz'], d, files=False)
+        run(nm + '-stdin', ['gzip', '-d'], d, stdin=data, files=False)
+        run(nm + '-inplace', ['gunzip', 'x.gz'], d)
+    d = fresh('c-multi-operand')
+    put(d, 'bad.gz', bytes(crcflip))
+    put(d, 'good.gz', g)
+    put(d, 'warn.gz', g + b'junk')
+    run('c-multi-bad-good', ['gzip', '-dc', 'bad.gz', 'good.gz'], d, files=False)
+    run('c-multi-warn-good', ['gzip', '-dc', 'warn.gz', 'good.gz'], d, files=False)
+    run('c-multi-warn-bad', ['gzip', '-t', 'warn.gz', 'bad.gz'], d, files=False)
+    run('c-multi-missing-warn', ['gzip', '-t', 'missing.gz', 'warn.gz'], d, files=False)
+
+
+def cases_list():
+    a = gzbytes(TEXT)
+    d = fresh('l')
+    put(d, 'a.gz', a)
+    put(d, 'b.gz', gzbytes(SMALL, 9))
+    put(d, 'named.gz', member(TEXT, flags=8, name=b'orig-name.txt', mtime=T0))
+    put(d, 'empty.gz', gzbytes(b''))
+    put(d, 'rand.gz', gzbytes(random.Random(7).randbytes(5000)))
+    put(d, 'big.gz', craft(raw_deflate(b'x'), 0, 4000000000, flags=8, name=b'big', mtime=T0))
+    put(d, 'plain', b'plain text\n')
+    put(d, 'n' * 60 + '.gz', a)
+    run('l-one', ['gzip', '-l', 'a.gz'], d, files=False)
+    run('l-two', ['gzip', '-l', 'a.gz', 'b.gz'], d, files=False)
+    run('l-v', ['gzip', '-lv', 'a.gz'], d, files=False)
+    run('l-v-two', ['gzip', '-lv', 'a.gz', 'named.gz'], d, files=False)
+    run('l-N', ['gzip', '-lN', 'named.gz'], d, files=False)
+    run('l-n', ['gzip', '-ln', 'named.gz'], d, files=False)
+    run('l-default-named', ['gzip', '-l', 'named.gz'], d, files=False)
+    run('l-q', ['gzip', '-lq', 'a.gz'], d, files=False)
+    run('l-q-two', ['gzip', '-lq', 'a.gz', 'b.gz'], d, files=False)
+    run('l-stdin', ['gzip', '-l'], d, stdin=a, files=False)
+    run('l-stdin-dash', ['gzip', '-l', '-'], d, stdin=a, files=False)
+    run('l-plain', ['gzip', '-l', 'plain'], d, files=False)
+    run('l-plain-f', ['gzip', '-lf', 'plain'], d, files=False)
+    run('l-empty', ['gzip', '-l', 'empty.gz'], d, files=False)
+    run('l-rand', ['gzip', '-l', 'rand.gz'], d, files=False)
+    run('l-big', ['gzip', '-l', 'big.gz'], d, files=False)
+    run('l-big-v', ['gzip', '-lv', 'big.gz'], d, files=False)
+    run('l-longname', ['gzip', '-l', 'n' * 60 + '.gz'], d, files=False)
+    run('l-missing', ['gzip', '-l', 'nofile.gz', 'a.gz'], d, files=False)
+    run('l-d', ['gzip', '-dl', 'a.gz'], d, files=False)
+    run('l-c', ['gzip', '-cl', 'a.gz'], d, files=False)
+    run('l-t', ['gzip', '-tl', 'a.gz'], d, files=False)
+    run('l-on-plain-compress', ['gzip', '-l', 'plain'], d, files=False)
+    run('l-r', ['gzip', '-lr', '.'], d, files=False)
+
+
+def cases_test():
+    a = gzbytes(TEXT)
+    d = fresh('t')
+    put(d, 'a.gz', a)
+    put(d, 'b.gz', gzbytes(SMALL))
+    run('t-good', ['gzip', '-t', 'a.gz'], d, files=False)
+    run('t-v', ['gzip', '-tv', 'a.gz', 'b.gz'], d, files=False)
+    run('t-stdin', ['gzip', '-t'], d, stdin=a, files=False)
+    run('t-stdin-v', ['gzip', '-tv'], d, stdin=a, files=False)
+    run('t-q', ['gzip', '-tq', 'a.gz'], d, files=False)
+    run('t-gunzip', ['gunzip', '-t', 'a.gz'], d, files=False)
+    run('t-zcat', ['zcat', '-t', 'a.gz'], d, files=False)
+    run('t-k', ['gzip', '-tk', 'a.gz'], d)
+
+
+def cases_files():
+    g = gzbytes(SMALL)
+    d = fresh('f-exists')
+    put(d, 'a.txt', SMALL)
+    put(d, 'a.txt.gz', b'old')
+    run('f-exists', ['gzip', 'a.txt'], d)
+    run('f-exists-v', ['gzip', '-v', 'a.txt'], d)
+    run('f-exists-f', ['gzip', '-f', 'a.txt'], d)
+    d = fresh('f-exists-d')
+    put(d, 'a.txt', b'old')
+    put(d, 'a.txt.gz', g)
+    run('f-exists-d', ['gunzip', 'a.txt.gz'], d)
+    run('f-exists-df', ['gunzip', '-f', 'a.txt.gz'], d)
+    d = fresh('f-symlink')
+    put(d, 'a.txt', SMALL)
+    os.symlink('a.txt', os.path.join(d, 'lnk'))
+    run('f-symlink', ['gzip', 'lnk'], d)
+    run('f-symlink-c', ['gzip', '-c', 'lnk'], d, files=False)
+    run('f-symlink-f', ['gzip', '-f', 'lnk'], d)
+    d = fresh('f-symlink-d')
+    put(d, 'a.gz', g)
+    os.symlink('a.gz', os.path.join(d, 'lnk.gz'))
+    run('f-symlink-d', ['gunzip', 'lnk.gz'], d)
+    run('f-symlink-dc', ['gunzip', '-c', 'lnk.gz'], d, files=False)
+    d = fresh('f-symlink-dangling')
+    os.symlink('nowhere', os.path.join(d, 'dang'))
+    run('f-symlink-dangling', ['gzip', 'dang'], d)
+    d = fresh('f-hardlink')
+    put(d, 'a.txt', SMALL)
+    os.link(os.path.join(d, 'a.txt'), os.path.join(d, 'h'))
+    run('f-hardlink', ['gzip', 'h'], d)
+    run('f-hardlink-c', ['gzip', '-c', 'h'], d, files=False)
+    run('f-hardlink-f', ['gzip', '-f', 'h'], d)
+    d = fresh('f-hardlink-d')
+    put(d, 'a.gz', g)
+    os.link(os.path.join(d, 'a.gz'), os.path.join(d, 'h.gz'))
+    run('f-hardlink-d', ['gunzip', 'h.gz'], d)
+    d = fresh('f-dir')
+    put(d, 'dd/a.txt', SMALL)
+    put(d, 'dd/b.txt', TEXT)
+    put(d, 'dd/sub/c.txt', SMALL)
+    put(d, 'dd/sub/already.gz', g)
+    os.symlink('a.txt', os.path.join(d, 'dd', 'lnk'))
+    run('f-dir', ['gzip', 'dd'], d)
+    run('f-dir-c', ['gzip', '-c', 'dd'], d, files=False)
+    run('f-dir-r', ['gzip', '-rv', 'dd'], d)
+    run('f-dir-r-d', ['gunzip', '-rv', 'dd'], d)
+    run('f-dir-r-l', ['gzip', '-rl', 'dd'], d, files=False)
+    run('f-dir-d', ['gunzip', 'dd'], d)
+    d = fresh('f-dir-r-nothing')
+    run('f-dir-r-noop', ['gzip', '-r'], d, stdin=SMALL)
+    d = fresh('f-dir-symlink-r')
+    put(d, 'real/a.txt', SMALL)
+    os.symlink('real', os.path.join(d, 'ldir'))
+    run('f-dir-symlink-r', ['gzip', '-rv', 'ldir'], d)
+    d = fresh('f-fifo')
+    os.mkfifo(os.path.join(d, 'fifo'))
+    run('f-fifo', ['gzip', 'fifo'], d, timeout=5)
+    run('f-fifo-c', ['gzip', '-c', 'fifo'], d, timeout=5)
+    d = fresh('f-dev')
+    run('f-dev', ['gzip', '/dev/null'], d)
+    run('f-dev-c', ['gzip', '-c', '/dev/null'], d)
+    run('f-dev-d', ['gzip', '-d', '/dev/null'], d)
+    d = fresh('f-setuid')
+    put(d, 'suid', SMALL, mode=0o4755)
+    put(d, 'sgid', SMALL, mode=0o2755)
+    put(d, 'sticky', SMALL, mode=0o1644)
+    run('f-setuid', ['gzip', 'suid'], d)
+    run('f-setgid', ['gzip', 'sgid'], d)
+    run('f-sticky', ['gzip', 'sticky'], d)
+    run('f-setuid-f', ['gzip', '-f', 'suid'], d)
+    d = fresh('f-modes')
+    put(d, 'm600', SMALL, mode=0o600)
+    put(d, 'm755', SMALL, mode=0o755)
+    put(d, 'm444', SMALL, mode=0o444)
+    run('f-modes', ['gzip', 'm600', 'm755', 'm444'], d)
+    run('f-modes-d', ['gunzip', 'm600.gz', 'm755.gz', 'm444.gz'], d)
+    d = fresh('f-unreadable')
+    put(d, 'm000', SMALL, mode=0o000)
+    run('f-unreadable', ['gzip', 'm000'], d)
+    d = fresh('f-rodir')
+    put(d, 'ro/a.txt', SMALL)
+    os.chmod(os.path.join(d, 'ro'), 0o555)
+    run('f-rodir', ['gzip', 'ro/a.txt'], d)
+    run('f-rodir-d-c', ['gzip', '-c', 'ro/a.txt'], d, files=False)
+    os.chmod(os.path.join(d, 'ro'), 0o755)
+    d = fresh('f-c-multi')
+    put(d, 'a', SMALL)
+    put(d, 'b', TEXT)
+    run('f-c-multi', ['gzip', '-c', 'a', 'b'], d)
+    run('f-k', ['gzip', '-k', 'a'], d)
+    run('f-k-again', ['gzip', '-k', 'a'], d)
+    d = fresh('f-k-d')
+    put(d, 'a.gz', g)
+    run('f-k-d', ['gunzip', '-k', 'a.gz'], d)
+    d = fresh('f-v')
+    put(d, 'a', SMALL)
+    put(d, 'b', TEXT)
+    put(d, 'empty', b'')
+    put(d, 'rand', random.Random(3).randbytes(4000))
+    run('f-v', ['gzip', '-v', 'a', 'b', 'empty', 'rand'], d)
+    run('f-v-d', ['gunzip', '-v', 'a.gz', 'b.gz', 'empty.gz', 'rand.gz'], d)
+    d = fresh('f-vc')
+    put(d, 'a', SMALL)
+    run('f-vc', ['gzip', '-vc', 'a'], d, files=False)
+    run('f-v-stdin', ['gzip', '-v'], d, stdin=SMALL, files=False)
+    run('f-vk', ['gzip', '-vk', 'a'], d)
+    d = fresh('f-q')
+    put(d, 'x.gz', SMALL)
+    run('f-q-already', ['gzip', '-q', 'x.gz'], d, files=False)
+    run('f-q-missing', ['gzip', '-q', 'nofile'], d, files=False)
+    run('f-q-unknown', ['gunzip', '-q', 'x.foo'], d, files=False)
+    d = fresh('f-q-garbage')
+    put(d, 'x.gz', g + b'junk')
+    run('f-q-garbage', ['gzip', '-dq', 'x.gz'], d)
+    d = fresh('f-name-dash')
+    put(d, '-', SMALL)
+    run('f-name-dash-c', ['gzip', '-c', './-'], d, files=False)
+    if want('f-stdout-pipe-closed'):
+        d = fresh('f-stdout-closed')
+        put(d, 'big.gz', gzbytes(TEXT * 400))
+        r = subprocess.run(['/bin/sh', '-c', '(gzip -dc big.gz; echo "gzip=$?" >&2) | head -c 10 >/dev/null'],
+                           cwd=d, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        RESULTS.append({'case': 'f-stdout-pipe-closed', 'stdout': r.stdout.decode(), 'stderr': r.stderr.decode()})
+
+
+def cases_env():
+    g = gzbytes(SMALL)
+    for nm, val, argv, stdin in [
+            ('e-9', '-9', ['gzip', '-c', 'a.txt'], None), ('e-1', '-1', ['gzip', '-c', 'a.txt'], None),
+            ('e-v', '-v', ['gzip', 'a.txt'], None), ('e-c', '-c', ['gzip', 'a.txt'], None),
+            ('e-d', '-d', ['gzip'], g), ('e-n', '-n', ['gzip', '-c', 'a.txt'], None),
+            ('e-q', '-q', ['gzip', 'x.gz'], None), ('e-rsync', '--rsyncable', ['gzip', '-c', 'a.txt'], None),
+            ('e-sync', '--synchronous', ['gzip', '-c', 'a.txt'], None), ('e-bad', '-x', ['gzip', '-c', 'a.txt'], None),
+            ('e-word', 'hello', ['gzip', '-c', 'a.txt'], None), ('e-empty', '', ['gzip', '-c', 'a.txt'], None),
+            ('e-multi', '-9 -n', ['gzip', '-c', 'a.txt'], None), ('e-S', '-S .zz', ['gzip', 'a.txt'], None),
+            ('e-k', '-k', ['gzip', 'a.txt'], None), ('e-f', '-f', ['gzip', 'x.gz'], None),
+            ('e-best', '--best', ['gzip', '-c', 'a.txt'], None), ('e-fast', '--fast', ['gzip', '-c', 'a.txt'], None),
+            ('e-N', '-N', ['gzip', '-c', 'a.txt'], None), ('e-r', '-r', ['gzip', 'a.txt'], None),
+            ('e-t', '-t', ['gzip', 'x.gz'], None), ('e-l', '-l', ['gzip', 'x.gz'], None),
+            ('e-h', '-h', ['gzip', '-c', 'a.txt'], None), ('e-V', '-V', ['gzip', '-c', 'a.txt'], None),
+            ('e-spaces', '  -9  ', ['gzip', '-c', 'a.txt'], None), ('e-cmdline-wins', '-1', ['gzip', '-9', '-c', 'a.txt'], None),
+            ('e-gunzip-9', '-9', ['gunzip', '-c', 'x.gz'], None), ('e-zcat-v', '-v', ['zcat', 'x.gz'], None)]:
+        d = fresh(nm)
+        put(d, 'a.txt', TEXT)
+        put(d, 'x.gz', g)
+        run(nm, argv, d, stdin=stdin, env={'GZIP': val})
+
+
+def cases_tty():
+    g = gzbytes(SMALL)
+    d = fresh('tty-out')
+    put(d, 'a.txt', SMALL)
+    run_pty('tty-out-stdin', ['gzip'], d, stdout_pty=True, stdin_bytes=SMALL)
+    run_pty('tty-out-f', ['gzip', '-f'], d, stdout_pty=True, stdin_bytes=b'x')
+    run_pty('tty-out-c-file', ['gzip', '-c', 'a.txt'], d, stdout_pty=True)
+    run_pty('tty-out-d', ['gzip', '-d'], d, stdout_pty=True, stdin_bytes=g)
+    run_pty('tty-out-zcat', ['zcat'], d, stdout_pty=True, stdin_bytes=g)
+    run_pty('tty-out-l', ['gzip', '-l'], d, stdout_pty=True, stdin_bytes=g)
+    run_pty('tty-in-d', ['gzip', '-d'], d, stdin_pty=True)
+    run_pty('tty-in-zcat', ['zcat'], d, stdin_pty=True)
+    run_pty('tty-in-t', ['gzip', '-t'], d, stdin_pty=True)
+    run_pty('tty-in-compress', ['gzip', '-c'], d, stdin_pty=True, answer=b'\x04')
+    d = fresh('tty-ask-n')
+    put(d, 'a.txt', SMALL)
+    put(d, 'a.txt.gz', b'old')
+    run_pty('tty-ask-n', ['gzip', 'a.txt'], d, stdin_pty=True, answer=b'n\n')
+    d = fresh('tty-ask-y')
+    put(d, 'a.txt', SMALL)
+    put(d, 'a.txt.gz', b'old')
+    run_pty('tty-ask-y', ['gzip', 'a.txt'], d, stdin_pty=True, answer=b'y\n')
+    d = fresh('tty-ask-d')
+    put(d, 'a.txt', b'old')
+    put(d, 'a.txt.gz', g)
+    run_pty('tty-ask-d-n', ['gunzip', 'a.txt.gz'], d, stdin_pty=True, answer=b'n\n')
+
+
+def cases_formats():
+    d = fresh('o-lzw')
+    put(d, 'a.txt', TEXT)
+    lzw = shutil.which('compress', path='/usr/bin:/bin')
+    if lzw:
+        subprocess.run([lzw, '-f', 'a.txt'], cwd=d, env=ENV)
+    else:
+        RESULTS.append({'case': 'o-lzw-setup', 'note': 'no compress program on this host: the o-lzw rows read no .Z file'})
+    run('o-lzw-zcat', ['zcat', 'a.txt.Z'], d, files=False)
+    run('o-lzw-t', ['gzip', '-t', 'a.txt.Z'], d, files=False)
+    run('o-lzw-l', ['gzip', '-l', 'a.txt.Z'], d, files=False)
+    run('o-lzw-gunzip', ['gunzip', 'a.txt.Z'], d)
+    d = fresh('o-zip')
+    with zipfile.ZipFile(os.path.join(d, 'one.zip'), 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('member.txt', TEXT)
+    with zipfile.ZipFile(os.path.join(d, 'two.zip'), 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('m1.txt', TEXT)
+        z.writestr('m2.txt', SMALL)
+    with zipfile.ZipFile(os.path.join(d, 'stored.zip'), 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('s.txt', SMALL)
+    run('o-zip-zcat', ['zcat', 'one.zip'], d, files=False)
+    run('o-zip-two-zcat', ['zcat', 'two.zip'], d, files=False)
+    run('o-zip-stored-zcat', ['zcat', 'stored.zip'], d, files=False)
+    run('o-zip-l', ['gzip', '-l', 'one.zip'], d, files=False)
+    run('o-zip-gunzip', ['gunzip', 'one.zip'], d)
+    run('o-zip-gunzip-S', ['gunzip', '-S', '.zip', 'one.zip'], d)
+
+
+def corpus():
+    d = fresh('z-corpus')
+    files = {'text': TEXT * 4, 'rand': random.Random(11).randbytes(1 << 20), 'zero': b'\0' * 2000000,
+             'small': SMALL}
+    for src, nm in [('/usr/share/dict/words', 'words'), (BIN + '/gzip', 'bin')]:
+        if os.path.exists(src):
+            files[nm] = open(src, 'rb').read()
+    for nm, data in files.items():
+        put(d, nm, data)
+    return d, files
+
+
+def cases_sizes():
+    if not want('z-'):
+        return
+    d, files = corpus()
+    rows = []
+    for nm, data in files.items():
+        for lv in range(1, 10):
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            out = subprocess.run([BIN + '/gzip', '-%d' % lv, '-c', '-n', nm], cwd=d, env=ENV, stdout=subprocess.PIPE).stdout
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu = round((after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime), 4)
+            zl = raw_deflate(data, lv)
+            g = gzhead(out)
+            body = len(out) - g['header_len'] - 8
+            rows.append({'input': nm, 'bytes': len(data), 'sha256': sha(data), 'level': lv, 'gzip_file': len(out),
+                         'gzip_deflate': body, 'zlib_deflate': len(zl), 'identical_deflate': out[g['header_len']:-8] == zl,
+                         'ratio_zlib_over_gzip': round(len(zl) / body, 5) if body else None, 'gzip_cpu_s': cpu,
+                         'xfl': g['xfl']})
+    RESULTS.append({'case': 'z-table', 'zlib': zlib.ZLIB_RUNTIME_VERSION, 'rows': rows})
+
+
+def cases_big():
+    if NOBIG or not want('b-'):
+        return
+    d = fresh('b-big')
+    p = os.path.join(d, 'big')
+    with open(p, 'wb') as f:
+        f.truncate(4 * 1024**3 + 1)
+    os.utime(p, (T0, T0))
+    for nm, argv in [('b-compress', TIME + [BIN + '/gzip', '-1', '-k', 'big']),
+                     ('b-list', ['gzip', '-l', 'big.gz']), ('b-list-v', ['gzip', '-lv', 'big.gz']),
+                     ('b-test', TIME + [BIN + '/gzip', '-t', 'big.gz'])]:
+        r = run(nm, argv, d, files=False, timeout=600)
+        if r and nm == 'b-compress':
+            r['gz_size'] = os.path.getsize(os.path.join(d, 'big.gz'))
+            r['gz_head'] = gzhead(open(os.path.join(d, 'big.gz'), 'rb').read(64) + b'\0' * 8)
+            r['gz_tail'] = open(os.path.join(d, 'big.gz'), 'rb').read()[-8:].hex()
+    if want('b-decompress'):
+        t = time.time()
+        r = subprocess.run(['/bin/sh', '-c', ' '.join(TIME[:1] + ["'%s'" % w for w in TIME[1:]]) +
+                            ' gzip -dc big.gz | wc -c'], cwd=d, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        RESULTS.append({'case': 'b-decompress', 'stdout': r.stdout.decode(), 'stderr': r.stderr.decode(),
+                        'wall_s': round(time.time() - t, 1)})
+    for f in ['big', 'big.gz']:
+        q = os.path.join(d, f)
+        if os.path.exists(q):
+            os.remove(q)
+
+
+
+def cases_options():
+    d = fresh('opt')
+    put(d, 'a.txt', SMALL)
+    for c in string.ascii_lowercase:
+        run('opt-letter-' + c, ['gzip', '--%s=1' % c, '-c', 'a.txt'], d, files=False)
+    for o in ['to-stdout', 'uncompress', 'silent', 'no-name', 'name', 'bits=12', 'ascii', 'lzw', 'test', 'list',
+              'license', 'keep', 'force', 'recursive', 'suffix=.q', 'verbose', 'quiet', 'stdout', 'decompress', 'fast',
+              'best', 'rsyncable', 'synchronous', 'no-time', 'time', 'help', 'version', 'level=3']:
+        run('opt-long-' + o.split('=')[0], ['gzip', '--' + o, '-c', 'a.txt'], d, files=False)
+    for o in ['-b', '-b12', '-b 9', '-bx', '-m', '-M', '-H', '-R', '-C', '-T', '-s', '-e', '-g', '-i', '-j', '-o', '-p',
+              '-u', '-w', '-x', '-y', '-z', '-D', '-E', '-F', '-I', '-K']:
+        run('opt-short' + o.replace(' ', '_'), ['gzip'] + o.split(' ') + ['-c', 'a.txt'], d, files=False)
+    for nm, args in [('opt-m-d', ['-d', '-m']), ('opt-M-d', ['-d', '-M']), ('opt-mN-d', ['-d', '-m', '-N']),
+                     ('opt-Mn-d', ['-d', '-M', '-n'])]:
+        dd = fresh(nm)
+        put(dd, 'x.gz', member(SMALL, flags=8, name=b'orig', mtime=T0), mtime=T1)
+        run(nm, ['gzip'] + args + ['x.gz'], dd)
+    dd = fresh('opt-time')
+    put(dd, 'a.txt', SMALL, mtime=T0)
+    for nm, args in [('opt-M-c', ['-M']), ('opt-n-M-c', ['-n', '-M']), ('opt-m-N-c', ['-m', '-N']),
+                     ('opt-n-N-c', ['-n', '-N']), ('opt-N-n-c', ['-N', '-n'])]:
+        run(nm, ['gzip'] + args + ['-c', 'a.txt'], dd, files=False)
+    run('opt-a-d', ['gzip', '-a', '-dc'], dd, stdin=gzbytes(SMALL), files=False)
+    run('opt-cluster', ['gzip', '-cv9', 'a.txt'], dd, files=False)
+    run('opt-cluster-S', ['gzip', '-cS.q', 'a.txt'], dd, files=False)
+    run('opt-after-operand', ['gzip', 'a.txt', '-c'], dd, files=False)
+    run('opt-posixly', ['gzip', 'a.txt', '-c'], dd, env={'POSIXLY_CORRECT': '1'}, files=False)
+    run('opt-bad-then-help', ['gzip', '-x', '--help'], dd, files=False)
+
+
+def cases_suffix_limits():
+    for n in range(28, 34):
+        d = fresh('suf-%d' % n)
+        put(d, 'a', SMALL)
+        run('suf-len-%d' % n, ['gzip', '-S', '.' + 'z' * (n - 1), 'a'], d)
+    d = fresh('suf-d-dot')
+    put(d, 'x.q', gzbytes(SMALL))
+    run('suf-d-noleadingdot', ['gzip', '-d', '-S', 'q', 'x.q'], d)
+    d = fresh('suf-tgz-S')
+    put(d, 'x.tgz', gzbytes(SMALL))
+    run('suf-tgz-with-S', ['gzip', '-d', '-S', '.q', 'x.tgz'], d)
+    d = fresh('suf-names')
+    put(d, 'n' * 252, SMALL)
+    put(d, 'm' * 253, SMALL)
+    run('suf-name-252', ['gzip', 'n' * 252], d)
+    run('suf-name-253', ['gzip', 'm' * 253], d)
+
+
+def cases_quiet_and_status():
+    d = fresh('qs-exists')
+    put(d, 'a.txt', SMALL)
+    put(d, 'a.txt.gz', b'old')
+    run('qs-exists-q', ['gzip', '-q', 'a.txt'], d)
+    d = fresh('qs-dir')
+    os.makedirs(os.path.join(d, 'dd'))
+    run('qs-dir-q', ['gzip', '-q', 'dd'], d, files=False)
+    d = fresh('qs-hard')
+    put(d, 'a', SMALL)
+    os.link(os.path.join(d, 'a'), os.path.join(d, 'b'))
+    run('qs-hard-q', ['gzip', '-q', 'a'], d, files=False)
+    d = fresh('qs-zeros')
+    put(d, 'x.gz', gzbytes(SMALL) + b'\0' * 4)
+    run('qs-zeros-qv', ['gzip', '-tvq', 'x.gz'], d, files=False)
+    run('qs-zeros-vq', ['gzip', '-tqv', 'x.gz'], d, files=False)
+    d = fresh('qs-stdin')
+    run('qs-zcat-empty', ['zcat'], d, stdin=b'', files=False)
+    run('qs-gunzip-dash', ['gunzip', '-'], d, stdin=gzbytes(SMALL), files=False)
+    run('qs-lv-stdin', ['gzip', '-lv'], d, stdin=gzbytes(SMALL), files=False)
+    run('qs-l-stdin-multi', ['gzip', '-l', '-', '-'], d, stdin=gzbytes(SMALL), files=False)
+    run('qs-c-stdin-twice', ['gzip', '-c', '-', '-'], d, stdin=SMALL, files=False)
+    for nm, args in [('qs-ns-default', ['-k']), ('qs-ns-N', ['-N'])]:
+        d = fresh(nm)
+        p = put(d, 'x.gz', member(SMALL, flags=8, name=b'orig', mtime=T0))
+        os.utime(p, ns=(T1 * 10**9 + 111111111, T1 * 10**9 + 222222222))
+        run(nm, ['gunzip'] + args + ['x.gz'], d)
+    d = fresh('qs-outdir')
+    put(d, 'x.gz', gzbytes(SMALL))
+    os.makedirs(os.path.join(d, 'x'))
+    run('qs-out-is-dir', ['gunzip', 'x.gz'], d)
+    run('qs-out-is-dir-f', ['gunzip', '-f', 'x.gz'], d)
+
+
+def cases_scripts_and_names():
+    """How the gunzip and zcat scripts treat --help and --version, and where
+    the message prefix comes from (a link to gzip under another name)."""
+    d = fresh('names')
+    put(d, 'a.gz', gzbytes(SMALL))
+    for argv in [['gunzip', '--help'], ['gunzip', '--hel'], ['gunzip', '--vers'], ['gunzip', '-V'],
+                 ['gunzip', '-v', '--help'], ['gunzip', '--help', '-v'], ['zcat', '--version', 'a.gz'], ['zcat', '-h'],
+                 ['zcat', '-V'], ['gunzip', '--', '--help'], ['zcat', '--hel'], ['gunzip', '-L'], ['zcat', '-L'],
+                 ['gunzip', '--version', '--help'], ['zcat', '--help', '--version']]:
+        run('script-' + '_'.join(a.strip('-') or 'dash' for a in argv), argv, d, files=False)
+    links = os.path.join(d, 'links')
+    os.makedirs(links)
+    os.symlink(BIN + '/gzip', os.path.join(links, 'mygz'))
+    for argv in [['mygz', '-x'], ['mygz', 'nofile'], ['mygz', '-h']]:
+        run('progname-' + '_'.join(a.strip('-') for a in argv), argv, d, env={'PATH': links + ':' + ENV['PATH']},
+            files=False)
+
+
+def cases_interrupt():
+    """SIGINT as a terminal sends it: 0x03 written into the pty that is the
+    child's controlling terminal, never a kill from here."""
+    if not want('sig-'):
+        return
+    d = fresh('sig-int')
+    p = os.path.join(d, 'big')
+    with open(p, 'wb') as f:
+        f.truncate(2 * 1024**3)
+    os.utime(p, (T0, T0))
+    for nm, argv, wait in [('sig-int-compress', ['gzip', '-9', 'big'], 1.5), ('sig-int-decompress', None, 0.4)]:
+        if argv is None:
+            subprocess.run([BIN + '/gzip', '-1', '-k', 'big'], cwd=d, env=ENV, check=True)
+            os.rename(os.path.join(d, 'big'), os.path.join(d, 'big.orig'))
+            argv = ['gzip', '-d', 'big.gz']
+        pid, m = pty.fork()
+        if pid == 0:
+            try:
+                os.chdir(d)
+                os.execve(BIN + '/gzip', argv, ENV)
+            finally:
+                os._exit(127)
+        time.sleep(wait)
+        os.write(m, b'\x03')
+        got = b''
+        t = time.time()
+        while time.time() - t < 10:
+            try:
+                c = os.read(m, 4096)
+            except OSError:
+                break
+            if not c:
+                break
+            got += c
+        _, st = os.waitpid(pid, 0)
+        os.close(m)
+        RESULTS.append({'case': nm, 'argv': argv, 'signaled': os.WIFSIGNALED(st),
+                        'signal': os.WTERMSIG(st) if os.WIFSIGNALED(st) else None,
+                        'exit': os.WEXITSTATUS(st) if os.WIFEXITED(st) else None, 'pty': got.decode('latin-1'),
+                        'after': {k: {'mode': '%o' % os.lstat(os.path.join(d, k)).st_mode,
+                                      'size': os.lstat(os.path.join(d, k)).st_size} for k in sorted(os.listdir(d))}})
+    for f in ['big', 'big.gz', 'big.orig']:
+        q = os.path.join(d, f)
+        if os.path.exists(q):
+            os.remove(q)
+
+
+def main():
+    global ONLY, NOBIG, P, W, HOME, TMP
+    a = sys.argv[1:]
+    if '--only' in a:
+        ONLY = a[a.index('--only') + 1].split(',')
+    if '--out' in a:
+        P = os.path.abspath(a[a.index('--out') + 1])
+        W, HOME, TMP = P + '/work', P + '/home', P + '/tmp'
+        ENV.update(HOME=HOME, TMPDIR=TMP)
+    NOBIG = '--no-big' in a
+    if not os.path.isfile(BIN + '/gzip'):
+        print('FAIL probe: GNU gzip is not staged; run tools/fetch-oracle')
+        return 1
+    for x in [W, HOME, TMP]:
+        os.makedirs(x, exist_ok=True)
+    os.umask(0o022)
+    ident = subprocess.run([BIN + '/gzip', '--version'], stdout=subprocess.PIPE, env=ENV).stdout.decode().splitlines()[0]
+    digest = sha(open(BIN + '/gzip', 'rb').read())
+    started = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    for fn in [cases_identity, cases_options, cases_scripts_and_names, cases_header, cases_decompress, cases_suffix,
+               cases_suffix_limits, cases_members, cases_corrupt, cases_list, cases_test, cases_files,
+               cases_quiet_and_status, cases_env, cases_tty, cases_formats, cases_interrupt, cases_sizes, cases_big]:
+        fn()
+    out = P + '/results.jsonl'
+    with open(out, 'w') as f:
+        f.write(json.dumps({'probe': 'gnu-gzip-observations', 'gzip': ident, 'gzip_sha256': digest,
+                            'started': started, 'ended': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                            'system': platform.system(), 'release': platform.release(),
+                            'python': sys.version.split()[0], 'uid': os.getuid(), 'cases': len(RESULTS)}) + '\n')
+        for r in RESULTS:
+            f.write(json.dumps(r, sort_keys=True) + '\n')
+    subprocess.run(['chmod', '-R', 'u+rwx', W], check=False)
+    shutil.rmtree(W, ignore_errors=True)
+    print('PASS probe %d observations -> %s' % (len(RESULTS), out))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
