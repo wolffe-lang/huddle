@@ -31,7 +31,7 @@ fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Inpu
     Input {
         file: f,
         from_file: from_file,
-        data: data,
+        data: copy data,
         at: 0,
         chunk: chunk,
         buf: buf,
