@@ -1,0 +1,31 @@
+# GNU release tarballs are build inputs only, never implementation references.
+# The signature binds the source bytes; the mutable keyring digest is observed.
+[environment]
+# hoard's image, snapshot and package closure, unchanged (ci/oracle.Containerfile).
+image = "docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
+snapshot = "20261129T000000Z"
+packages_sha256 = "abd89d37da6318b5b67fffe05b000b1ccf02fbd7fcb8d2c1e6527a9d40df5413"
+glibc_line = "ldd (Ubuntu GLIBC 2.39-0ubuntu8.12) 2.39"
+LC_ALL = "C"
+TZ = "UTC"
+umask = "022"
+
+[gzip]
+version = "1.15"
+version_line = "gzip 1.15"
+url = "https://ftp.gnu.org/gnu/gzip/gzip-1.15.tar.xz"
+mirror = "https://mirrors.kernel.org/gnu/gzip/gzip-1.15.tar.xz"
+sha256 = "9aa0cc780dec156b8282844833b342ab7cb08c25d2cd9a1869cdd0df31deff48"
+signing_fingerprint = "155D3FC500C834486D1EEA677FD9FCCB000BEEEE"
+# The installed scripts name the prefix, so the oracle is built and run at
+# this one path (the CI mount).
+prefix = "/work/.oracle/gzip"
+configure = ["--prefix=/work/.oracle/gzip"]
+# The Linux binary's digest is read from the first build in the container
+# and pinned in the next change; until then tools/fetch-oracle prints it on
+# an UNPINNED line.
+binary_sha256 = ""
+
+[keyring]
+url = "https://ftp.gnu.org/gnu/gnu-keyring.gpg"
+mirror = "https://mirrors.kernel.org/gnu/gnu-keyring.gpg"
