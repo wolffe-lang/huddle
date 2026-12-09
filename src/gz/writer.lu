@@ -1,0 +1,45 @@
+// Writing gzip members (RFC 1952 §2.3) laid out as GNU gzip 1.15 lays them
+// out: ID1 ID2, CM 8, FLG with FNAME alone or nothing, MTIME, XFL 4 at
+// level 1 and 2 at level 9 (0 at the others), OS 3, the name and its zero
+// byte, the deflate stream, then the CRC-32 and the length modulo 2^32 of
+// the input.
+
+use flate
+
+/// What a member's header says of its input: its name (written when named)
+/// and its modification time in whole seconds (0 for none).
+pub struct Origin {
+    named: bool,
+    name: str,
+    mtime: int,
+}
+
+fn put_le(mut w: flate.BitOutput, v: int, n: int) -> () ! {io} {
+    for i in 0..n { flate.put_bits(mut w, v >> 8 * i & 255, 8)? }
+}
+
+/// One member holding everything r has, at a level from 1 to 9, written to
+/// w and handed on; the input's CRC-32 and length.
+pub fn encode(
+    mut r: flate.Input,
+    mut w: flate.BitOutput,
+    origin: Origin,
+    level: int,
+) -> flate.Deflated ! {io} {
+    var xfl = 0
+    if level == 1 { xfl = 4 }
+    if level == 9 { xfl = 2 }
+    let flg = if origin.named then 8 else 0
+    put_le(mut w, 0x00088b1f | flg << 24, 4)?
+    put_le(mut w, origin.mtime, 4)?
+    put_le(mut w, xfl | 3 << 8, 2)?
+    if origin.named {
+        for b in origin.name.bytes() { flate.put_bits(mut w, b as int, 8)? }
+        flate.put_bits(mut w, 0, 8)?
+    }
+    let made = flate.deflate(mut r, mut w, level)?
+    put_le(mut w, made.crc, 4)?
+    put_le(mut w, made.size % 4294967296, 4)?
+    flate.bits_flush(mut w)?
+    made
+}
