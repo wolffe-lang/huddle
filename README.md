@@ -82,6 +82,10 @@ dated package snapshot):
     tools/gate --host linux      # every acceptance leaf, one END line each
 
 `tools/gate --host macos` runs the leaves that need no oracle.
+`tools/speed` compares huddle's CPU time with GNU gzip's on the same host
+(`gzip -dc` of one large member, the least of five runs each) and prints the
+ratio; the gate allows at most 50 times GNU gzip's, a loose bound that
+catches a quadratic slowdown, not a performance target.
 `tools/oracle --only NAME` runs one comparison case. `tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
