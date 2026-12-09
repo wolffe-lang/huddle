@@ -29,7 +29,8 @@ def leaves(host):
         steps += [('oracle-pin', PY + ['tools/fetch-oracle', '--verify']),
                   ('harness-self-test', PY + ['tools/oracle', '--self-test']),
                   ('command-oracle-native', PY + ['tools/oracle', '--bin', 'target/native/huddle']),
-                  ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle'])]
+                  ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle']),
+                  ('speed-dc', PY + ['tools/speed', '--bin', 'target/release/huddle'])]
     steps += [('public-text', PY + ['tools/check-public'])]
     return steps
 
