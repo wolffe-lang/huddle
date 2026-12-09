@@ -11,11 +11,16 @@ tarball.
 
 ## Status
 
-This is the scaffold: the toolchain and oracle pins, continuous integration,
-the comparison harness with no cases yet, and the deflate and inflate code
-taken unchanged from den. The program prints its version and refuses
-everything else with status 1. Decompression comes next, then compression,
-then the rest of the command line.
+huddle decompresses: `gunzip FILE` in place (the mode and both times kept, a
+partial output removed when the input is damaged, `-k` to keep the input),
+`-c`, `zcat`, `gzip -d` from standard input and `-t`. Members are read one
+after another through a streaming inflate that holds 64 KiB of input and a
+32 KiB window, never the whole data. The comparison corpus decompresses GNU
+gzip 1.15's own members at levels 1, 6 and 9 seven ways each, with the
+length error as GNU gzip reports it.
+
+Compression, listings (`-l`), `-v`, `-r`, `-S`, `-N` and the other options
+are not there yet: each is refused by name, with status 1.
 
 ## What matching GNU gzip means here
 
