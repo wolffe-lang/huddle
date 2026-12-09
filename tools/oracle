@@ -8,9 +8,10 @@ output, standard error and the tree left behind: names, kinds, modes, sizes,
 contents, link targets and modification times to the nanosecond. Every run
 has LC_ALL=C, TZ=UTC, SHELL=/bin/sh, umask 022 and a scratch HOME.
 
-Cases are added with the features they hold; there are none yet. The
-self-test runs GNU gzip against itself through the same engine, so the
-engine is exercised before any case exists.
+The cases: dz-* decompress GNU gzip's members (in place, -k, -c, zcat, -dc,
+standard input, -t) at levels 1, 6 and 9, from standard input and from a
+named file; bad-isize-* hold the length error. The self-test runs GNU gzip
+against itself through the same engine.
 
     tools/oracle [--bin PATH] [--only NAME] [--list] [--self-test]
 """
@@ -19,6 +20,7 @@ import hashlib
 import json
 import os
 import pathlib
+import random
 import shutil
 import stat
 import subprocess
@@ -38,8 +40,71 @@ class Case:
         self.name, self.argv, self.setup, self.stdin, self.timeout = name, argv, setup, stdin, timeout
 
 
-# The comparison cases. Later changes add them with the features they hold.
-CASES = []
+def gnu_member(data, level, named=None):
+    """A member GNU gzip writes: from standard input, or from a file of this
+    name with its name and time saved."""
+    if named is None:
+        return subprocess.run([str(GNU_BIN / 'gzip'), '-%d' % level, '-c'], input=data, stdout=subprocess.PIPE,
+                              check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}).stdout
+    scratch = WORK / 'fixtures'
+    scratch.mkdir(parents=True, exist_ok=True)
+    put(scratch, named, data)
+    return subprocess.run([str(GNU_BIN / 'gzip'), '-%d' % level, '-c', named], cwd=scratch, stdout=subprocess.PIPE,
+                          check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}).stdout
+
+
+def inputs():
+    """The decompression corpus: sizes around nothing, one byte, the 32 KiB
+    window and the 64 KiB buffers, text, noise, zeros and a mix."""
+    rand = random.Random(1)
+    text = b''.join(b'line %d of the corpus, with some words repeated words\n' % i for i in range(2000))
+    noise = rand.randbytes(70000)
+    return [('empty', b''), ('one', b'a'), ('text', text), ('noise', noise), ('zeros', b'\0' * 200000),
+            ('window', noise[:32768] + noise[:32768]), ('buffer', text[:65536] + b'x'),
+            ('mix', text + noise + b'\0' * 50000 + text)]
+
+
+def fixture(name, data, mode=0o644):
+    def setup(work):
+        put(work, name, data, mode=mode)
+    return setup
+
+
+def decompression_cases():
+    """dz-*: GNU gzip's members decompressed every way the first light reads them."""
+    out = []
+    for label, data in inputs():
+        for level in (1, 6, 9):
+            for form, member in (('stdin', gnu_member(data, level)), ('file', gnu_member(data, level, label))):
+                stem = 'dz-%s-%d-%s' % (label, level, form)
+                setup = fixture('x.gz', member, mode=0o640)
+                out += [Case(stem + '-inplace', ['gunzip', 'x.gz'], setup),
+                        Case(stem + '-keep', ['gunzip', '-k', 'x.gz'], setup),
+                        Case(stem + '-c', ['gunzip', '-c', 'x.gz'], setup),
+                        Case(stem + '-zcat', ['zcat', 'x.gz'], setup),
+                        Case(stem + '-dc', ['gzip', '-dc', 'x.gz'], setup),
+                        Case(stem + '-stdin', ['gzip', '-d'], None, stdin=member),
+                        Case(stem + '-t', ['gzip', '-t', 'x.gz'], setup)]
+    text = inputs()[2][1]
+    two = gnu_member(text, 6) + gnu_member(text[:999], 9, 'second')
+    out += [Case('dz-two-members-zcat', ['zcat', 'x.gz'], fixture('x.gz', two)),
+            Case('dz-two-members-inplace', ['gunzip', 'x.gz'], fixture('x.gz', two))]
+    return out
+
+
+def plant_cases():
+    """bad-isize-*: a member whose stored length is one more than its data's
+    (GNU gzip: the length error, status 1, partial output removed)."""
+    member = bytearray(gnu_member(inputs()[2][1], 6))
+    member[-4] = (member[-4] + 1) & 255
+    setup = fixture('x.gz', bytes(member))
+    return [Case('bad-isize-dc', ['gzip', '-dc', 'x.gz'], setup),
+            Case('bad-isize-t', ['gzip', '-t', 'x.gz'], setup),
+            Case('bad-isize-inplace', ['gunzip', 'x.gz'], setup)]
+
+
+def all_cases():
+    return decompression_cases() + plant_cases()
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
@@ -163,13 +228,14 @@ def main():
     parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
     os.umask(0o022)
-    if args.list:
-        for case in CASES:
-            print(case.name)
-        return 0
     if not (GNU_BIN / 'gzip').is_file():
         print('FAIL oracle: GNU gzip is not staged; run tools/fetch-oracle')
         return 1
+    cases = all_cases()
+    if args.list:
+        for case in cases:
+            print(case.name)
+        return 0
     if args.self_test:
         cases = self_test_cases()
         failed = compare(cases, GNU_BIN, GNU_BIN, 'gnu2')
@@ -181,7 +247,7 @@ def main():
     if not args.bin.is_file():
         print('FAIL oracle: huddle is not built: %s' % args.bin)
         return 1
-    cases = [c for c in CASES if args.only is None or c.name == args.only]
+    cases = [c for c in cases if args.only is None or c.name == args.only]
     if args.only is not None and not cases:
         print('FAIL oracle: no case named %s' % args.only)
         return 1
