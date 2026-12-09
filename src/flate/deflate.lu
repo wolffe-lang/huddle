@@ -129,13 +129,34 @@ pub struct Effort {
     block: int,
 }
 
-/// The effort of a level, 1 (fastest) to 9 (smallest). Every level has the
-/// same one for now: the fastest setting that kept every test input within
-/// the size bound at every level in a first measured run. A sweep against
-/// the size bound and the speed rows sets the levels apart.
+/// The effort of a level, 1 (fastest) to 9 (smallest), from a measured
+/// sweep: at each level, the fastest setting tried that kept every test
+/// input within ceil(1.03 x GNU gzip's) + 16 deflate bytes and the inputs'
+/// total no larger than GNU gzip's at the same level. The inputs were the
+/// comparison corpus, a fifth of the speed corpus, the pinned toolchain's
+/// standard library sources and 8 MiB of its compiler binary. Of the far and
+/// block settings tried, three-byte matches no farther than 8 KiB and blocks
+/// of 8192 symbols made the least in total.
 pub fn effort(level: int) -> Effort {
-    let _ = level
-    Effort { lazy: 0, good: 259, nice: 8, chain: 2, far: 1024, block: 8192 }
+    if level <= 2 {
+        return Effort { lazy: 0, good: 259, nice: 32, chain: 2, far: 8192, block: 8192 }
+    }
+    if level == 3 {
+        return Effort { lazy: 0, good: 259, nice: 8, chain: 8, far: 8192, block: 8192 }
+    }
+    if level == 4 {
+        return Effort { lazy: 0, good: 259, nice: 32, chain: 32, far: 8192, block: 8192 }
+    }
+    if level == 5 {
+        return Effort { lazy: 16, good: 8, nice: 32, chain: 32, far: 8192, block: 8192 }
+    }
+    if level == 6 {
+        return Effort { lazy: 64, good: 8, nice: 258, chain: 32, far: 8192, block: 8192 }
+    }
+    if level == 7 {
+        return Effort { lazy: 258, good: 259, nice: 258, chain: 32, far: 8192, block: 8192 }
+    }
+    Effort { lazy: 258, good: 8, nice: 128, chain: 128, far: 8192, block: 8192 }
 }
 
 // Canonical codes (RFC 1951 §3.2.2), each kept bit-reversed so that it is
