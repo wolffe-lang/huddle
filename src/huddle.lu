@@ -1,0 +1,39 @@
+//! member: false
+//! huddle: gzip, gunzip and zcat in one program. The base name of argv[0]
+//! chooses which, and messages carry the program name GNU gzip's own would.
+//! This first version prints its version text and refuses everything else.
+
+use std.env
+use std.fs
+use std.process
+
+/// The name argv[0] was run by, without its directories: `gzip` for
+/// `/bin/gzip`.
+fn base_name(arg0: str) -> str {
+    fs.file_name(arg0) else arg0
+}
+
+/// The program name in messages. GNU gzip's `gunzip` and `zcat` are scripts
+/// that run `gzip`, so their messages say `gzip`; any other name is its own.
+fn message_name(name: str) -> str {
+    if name == "gunzip" || name == "zcat" { return "gzip" }
+    name
+}
+
+fn version_text() {
+    print("huddle 0.1.0")
+    print("gzip, gunzip and zcat written in wolf. Output and messages follow")
+    print("GNU gzip 1.15; the README lists the differences.")
+    print("License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.")
+}
+
+fn main() {
+    let name = base_name(env.arg0())
+    let args = env.args()
+    if args.len == 1 && (args[0] == "--version" || args[0] == "-V") {
+        version_text()
+        return
+    }
+    eprint("{message_name(name)}: this version neither compresses nor decompresses yet")
+    process.exit(1)
+}
