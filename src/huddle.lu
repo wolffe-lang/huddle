@@ -1,11 +1,14 @@
 //! member: false
 //! huddle: gzip, gunzip and zcat in one program. The base name of argv[0]
 //! chooses which, and messages carry the program name GNU gzip's own would.
-//! This first version prints its version text and refuses everything else.
+//! This version decompresses; compressing is refused until it lands.
 
 use std.env
 use std.fs
+use std.io
 use std.process
+use flate
+use gz
 
 /// The name argv[0] was run by, without its directories: `gzip` for
 /// `/bin/gzip`.
@@ -27,13 +30,369 @@ fn version_text() {
     print("License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.")
 }
 
+fn help_text(prog: str) {
+    print("Usage: {prog} [OPTION]... [FILE]...")
+    print("Compress or decompress FILEs, in place unless -c is given.")
+    print("")
+    print("  -c, --stdout      write to standard output; keep the input files")
+    print("  -d, --decompress  decompress")
+    print("  -f, --force       overwrite existing output files")
+    print("  -h, --help        print this help")
+    print("  -k, --keep        keep the input files")
+    print("  -q, --quiet       print no warnings")
+    print("  -t, --test        test compressed files")
+    print("  -V, --version     print the version")
+    print("")
+    print("With no FILE, or when FILE is -, read standard input.")
+}
+
+// GNU gzip 1.15's long options, in the order its ambiguity messages list
+// them.
+fn long_names() -> List[str] {
+    [
+        "ascii",
+        "to-stdout",
+        "stdout",
+        "decompress",
+        "uncompress",
+        "force",
+        "help",
+        "keep",
+        "list",
+        "license",
+        "no-name",
+        "name",
+        "quiet",
+        "silent",
+        "synchronous",
+        "recursive",
+        "suffix",
+        "test",
+        "verbose",
+        "version",
+        "fast",
+        "best",
+        "lzw",
+        "bits",
+        "rsyncable",
+    ]
+}
+
+// The short option each long one is; the two with none keep their names.
+fn long_short(long: str) -> str {
+    if long == "ascii" { return "a" }
+    if long == "to-stdout" || long == "stdout" { return "c" }
+    if long == "decompress" || long == "uncompress" { return "d" }
+    if long == "force" { return "f" }
+    if long == "help" { return "h" }
+    if long == "keep" { return "k" }
+    if long == "list" { return "l" }
+    if long == "license" { return "L" }
+    if long == "no-name" { return "n" }
+    if long == "name" { return "N" }
+    if long == "quiet" || long == "silent" { return "q" }
+    if long == "recursive" { return "r" }
+    if long == "suffix" { return "S" }
+    if long == "test" { return "t" }
+    if long == "verbose" { return "v" }
+    if long == "version" { return "V" }
+    if long == "fast" { return "1" }
+    if long == "best" { return "9" }
+    if long == "lzw" { return "Z" }
+    if long == "bits" { return "b" }
+    long
+}
+
+struct Opts {
+    stdout: bool,
+    decompress: bool,
+    test: bool,
+    keep: bool,
+    force: bool,
+    quiet: bool,
+    verbose: bool,
+    action: str,
+    status: int,
+    files: List[str],
+}
+
+fn try_help(prog: str) {
+    eprint("Try `{prog} --help' for more information.")
+}
+
+fn starts(s: str, prefix: str) -> bool {
+    let a = s.bytes()
+    let b = prefix.bytes()
+    if b.len > a.len { return false }
+    for i in 0..b.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn handled(letter: str) -> bool {
+    for l in ["c", "d", "t", "k", "f", "q", "v", "h", "H", "V", "L", "n", "N", "m", "M"] {
+        if l == letter { return true }
+    }
+    for l in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        if l == letter { return true }
+    }
+    false
+}
+
+// One option letter that handled() accepts.
+fn apply(mut o: Opts, letter: str) {
+    if letter == "c" {
+        o.stdout = true
+    } else if letter == "d" {
+        o.decompress = true
+    } else if letter == "t" {
+        o.test = true
+    } else if letter == "k" {
+        o.keep = true
+    } else if letter == "f" {
+        o.force = true
+    } else if letter == "q" {
+        o.quiet = true
+        o.verbose = false
+    } else if letter == "v" {
+        o.verbose = true
+        o.quiet = false
+    } else if letter == "h" || letter == "H" {
+        if o.action == "" { o.action = "help" }
+    } else if letter == "V" || letter == "L" {
+        if o.action == "" { o.action = "version" }
+    }
+    // -n, -N, -m, -M and the levels act on compression, which arrives later.
+}
+
+fn refuse(mut o: Opts, prog: str, text: str, with_try: bool) -> Opts {
+    eprint("{prog}: {text}")
+    if with_try { try_help(prog) }
+    o.status = 1
+    o
+}
+
+fn parse(prog: str, args: List[str], name: str) -> Opts {
+    var o = Opts {
+        stdout: name == "zcat",
+        decompress: name == "gunzip" || name == "zcat",
+        test: false,
+        keep: false,
+        force: false,
+        quiet: false,
+        verbose: false,
+        action: "",
+        status: -1,
+        files: List[str](),
+    }
+    let names = long_names()
+    var options = true
+    for a in args {
+        let b = a.bytes()
+        if !options || b.len < 2 || b[0] != 45 {
+            (mut o.files).push(a)
+            continue
+        }
+        if a == "--" {
+            options = false
+            continue
+        }
+        if b[1] == 45 {
+            var word = a[2..]
+            var has_value = false
+            let eq = word.find("=") else -1
+            if eq >= 0 {
+                has_value = true
+                word = word[..eq]
+            }
+            var matches = List[str]()
+            var exact = ""
+            for n in names {
+                if n == word { exact = n }
+                if starts(n, word) { (mut matches).push(n) }
+            }
+            if exact != "" { matches = [exact] }
+            if matches.len == 0 { return refuse(mut o, prog, "unrecognized option '{a}'", true) }
+            if matches.len > 1 {
+                var list = ""
+                for m in matches { list = "{list} '--{m}'" }
+                return refuse(mut o, prog, "option '{a}' is ambiguous; possibilities:{list}", true)
+            }
+            let long = matches[0]
+            let letter = long_short(long)
+            if has_value && letter != "S" && letter != "b" {
+                return refuse(mut o, prog, "option '--{long}' doesn't allow an argument", true)
+            }
+            if !handled(letter) { return refuse(mut o, prog, "option --{long} is not supported yet", false) }
+            apply(mut o, letter)
+            continue
+        }
+        for k in 1..b.len {
+            let letter = str_from_utf8([b[k]]) else "?"
+            if handled(letter) {
+                apply(mut o, letter)
+            } else if letter == "S" || letter == "b" || letter == "a" || letter == "l" || letter == "r" ||
+                letter == "Z" {
+                return refuse(mut o, prog, "option -{letter} is not supported yet", false)
+            } else {
+                return refuse(mut o, prog, "invalid option -- '{letter}'", true)
+            }
+        }
+    }
+    o
+}
+
+// 1 if either is an error, else 2 if either is a warning, else 0.
+fn combine(a: int, b: int) -> int {
+    if a == 1 || b == 1 { return 1 }
+    if a == 2 || b == 2 { return 2 }
+    0
+}
+
+fn show(prog: str, rep: gz.Report, quiet: bool) {
+    // -q quiets warnings; errors are always printed.
+    if quiet && rep.status == 2 { return }
+    for n in rep.notes {
+        if n.newline {
+            eprint("\n{prog}: {n.text}")
+        } else {
+            eprint("{prog}: {n.text}")
+        }
+    }
+}
+
+fn decompress_stdin(prog: str, o: Opts) -> int {
+    let terminal = io.is_terminal(fs.stdin()) else false
+    if terminal && !o.force {
+        eprint("{prog}: compressed data not read from a terminal. Use -f to force decompression.")
+        eprint("For help, type: {prog} -h")
+        return 1
+    }
+    var input = flate.input_file(fs.stdin(), 65536)
+    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose)
+    show(prog, rep, o.quiet)
+    rep.status
+}
+
+fn ends(s: str, suffix: str) -> bool {
+    let a = s.bytes()
+    let b = suffix.bytes()
+    if b.len >= a.len { return false }
+    for i in 0..b.len {
+        if a[a.len - b.len + i] != b[i] { return false }
+    }
+    a[a.len - b.len - 1] != 47
+}
+
+// The output name for a compressed name, or "" for an unknown suffix:
+// .gz -gz .z _z (any case) are removed, .tgz and .taz become .tar.
+fn plain_name(path: str) -> str {
+    let lower = path.to_lower()
+    for s in [".gz", "-gz", ".z", "_z"] {
+        if ends(lower, s) { return path[..path.len - s.len] }
+    }
+    for s in [".tgz", ".taz"] {
+        if ends(lower, s) { return "{path[..path.len - s.len]}.tar" }
+    }
+    ""
+}
+
+fn open_error(prog: str, path: str, e: str) -> int {
+    var why = "Input/output error"
+    if e == "not_found" { why = "No such file or directory" }
+    if e == "denied" { why = "Permission denied" }
+    if e == "exists" { why = "File exists" }
+    eprint("{prog}: {path}: {why}")
+    1
+}
+
+fn decompress_file(prog: str, o: Opts, given: str) -> int {
+    var path = given
+    if !fs.exists(path) && plain_name(path) == "" { path = "{given}.gz" }
+    let info = fs.stat(path) else |e| { return open_error(prog, path, "{e}") }
+    if o.stdout || o.test {
+        var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
+        var input = flate.input_file(f, 65536)
+        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose)
+        fs.close(take f) else |_| {}
+        show(prog, rep, o.quiet)
+        return rep.status
+    }
+    let out = plain_name(path)
+    if out == "" {
+        if !o.quiet { eprint("{prog}: {path}: unknown suffix -- ignored") }
+        return 2
+    }
+    if fs.exists(out) {
+        if !o.force {
+            eprint("{prog}: {out} already exists;\tnot overwritten")
+            return 2
+        }
+        fs.remove(out) else |e| { return open_error(prog, out, "{e}") }
+    }
+    var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
+    var w = fs.create_new_with_mode(out, info.mode & 511) else |e| {
+        fs.close(take f) else |_| {}
+        return open_error(prog, out, "{e}")
+    }
+    var input = flate.input_file(f, 65536)
+    let rep = gz.decode(mut input, w, true, path, o.verbose)
+    fs.close(take f) else |_| {}
+    fs.close(take w) else |_| {}
+    show(prog, rep, o.quiet)
+    if rep.status == 1 {
+        fs.remove(out) else |_| {}
+        return 1
+    }
+    fs.set_mode(out, info.mode & 4095) else |_| {}
+    fs.set_times(out, fs.time(info.atime_s, info.atime_ns), fs.time(info.mtime_s, info.mtime_ns)) else |_| {}
+    if !o.keep {
+        fs.remove(path) else |e| { return open_error(prog, path, "{e}") }
+    }
+    rep.status
+}
+
 fn main() {
     let name = base_name(env.arg0())
+    let prog = message_name(name)
     let args = env.args()
-    if args.len == 1 && (args[0] == "--version" || args[0] == "-V") {
+    // GNU gzip's gunzip and zcat scripts answer --help and --version only as
+    // the first argument; anything else reaches gzip.
+    if (name == "gunzip" || name == "zcat") && args.len > 0 {
+        if args[0] == "--help" {
+            help_text(name)
+            return
+        }
+        if args[0] == "--version" {
+            version_text()
+            return
+        }
+    }
+    let o = parse(prog, args, name)
+    if o.status >= 0 {
+        process.exit(o.status)
+        return
+    }
+    if o.action == "help" {
+        help_text(prog)
+        return
+    }
+    if o.action == "version" {
         version_text()
         return
     }
-    eprint("{message_name(name)}: this version neither compresses nor decompresses yet")
-    process.exit(1)
+    if !o.decompress && !o.test {
+        eprint("{prog}: this version does not compress yet")
+        process.exit(1)
+        return
+    }
+    var files = o.files
+    if files.len == 0 { files = ["-"] }
+    var status = 0
+    for f in files {
+        let s = if f == "-" then decompress_stdin(prog, o) else decompress_file(prog, o, f)
+        status = combine(status, s)
+    }
+    process.exit(status)
 }
