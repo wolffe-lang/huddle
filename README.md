@@ -1,0 +1,95 @@
+# huddle
+
+`gzip`, `gunzip` and `zcat` written in [wolf](https://github.com/wolffe-lang/wolf-lang),
+compared byte for byte with GNU gzip 1.15 built from its signed release
+tarball.
+
+| Platform | Coverage |
+| --- | --- |
+| Linux x86-64 | Ubuntu 24.04 oracle container; native and release builds and the gate |
+| macOS arm64 | Native and release builds and the checks that need no oracle |
+
+## Status
+
+This is the scaffold: the toolchain and oracle pins, continuous integration,
+the comparison harness with no cases yet, and the deflate and inflate code
+taken unchanged from den. The program prints its version and refuses
+everything else with status 1. Decompression comes next, then compression,
+then the rest of the command line.
+
+## What matching GNU gzip means here
+
+One program answers to three names; the base name it is run by chooses
+between `gzip`, `gunzip` (`gzip -d`) and `zcat` (`gzip -cd`).
+
+Everything GNU gzip 1.15 writes is to be matched exactly, with one exception:
+the deflate stream inside a member. That covers the decompressed bytes, every
+header field (name, timestamp, flags, extra flags, operating system byte), the
+CRC-32 and length trailer, where one member ends and the next begins, the
+listings of `-l` and `-lv`, every message and prompt, the files left behind
+(names, contents, modes, times to the nanosecond, owners when run as root)
+and the exit status.
+
+## Differences from GNU gzip
+
+1. **The compressed bytes.** GNU gzip chooses its matches by its own
+   program's rules, which no document describes, so huddle's deflate stream
+   is its own. Instead, GNU gzip must read every member huddle writes to
+   identical bytes, and huddle's deflate stream may be at most
+   `ceil(1.03 × GNU's) + 16` bytes for each test input at each level 1 to 9.
+   What follows from the stream differs with it: the percentage `gzip -v`
+   prints when compressing, and `gzip -l` of a huddle-made file against
+   `gzip -l` of GNU's file of the same data. Both programs list one and the
+   same `.gz` file identically.
+2. **Own help and version text.** `--help`, `--version` and `-L` print
+   huddle's own words, on the stream and with the status GNU gzip uses.
+   Every diagnostic, including `Try 'gzip --help'`, is GNU gzip's.
+3. **`gzip -l` with trailing bytes.** GNU gzip 1.15 lists nothing and exits 0
+   when a member is followed by zero bytes, and prints only the "trailing
+   garbage ignored" warning (status 2) when it is followed by other bytes.
+   huddle prints the listing line in both cases, with the warning and status
+   2 in the second.
+4. **A damaged later member in place.** When decompressing a file in place
+   whose second or later member names an unknown compression method, GNU
+   gzip writes the output, removes the compressed file and exits 1. huddle
+   removes the partial output and keeps the compressed file, as GNU gzip
+   does for every other damaged member, and exits 1.
+
+The rows that hold items 3 and 4 arrive with the listing and the in-place
+decompression.
+
+Not yet supported, each refused by name: the other formats GNU gzip can read
+(`compress`'s LZW and single-entry zip are planned; `pack` and LZH are not),
+`--rsyncable`, and the shortening of a name that would pass the file system's
+limit. File names that are not UTF-8 wait on wolf-lang#687.
+
+## Building
+
+    tools/fetch-toolchain        # the pinned wolf compiler, std and lupin
+    tools/build --all            # target/native/huddle and target/release/huddle
+
+## Testing
+
+The oracle runs in the pinned Ubuntu container (`ci/oracle.Containerfile`,
+dated package snapshot):
+
+    tools/fetch-oracle           # build GNU gzip 1.15, check its digests
+    tools/gate --host linux      # every acceptance leaf, one END line each
+
+`tools/gate --host macos` runs the leaves that need no oracle.
+`tools/oracle --only NAME` runs one comparison case. `tools/probe` records GNU
+gzip's own behaviour for review; its observations are not comparisons.
+
+## Sources
+
+RFC 1950, 1951 and 1952; GNU gzip's manual and `--help`; POSIX.1-2024
+`compress`; black-box runs of the pinned build. As design references only:
+FreeBSD's `usr.bin/gzip` (BSD-2) and toybox's `gzip.c` and `lib/deflate.c`
+(0BSD). No gzip, zlib, gnulib or busybox source is read; the release tarball
+is a build input only. The codec in `src/zlib/` is den's, copied unchanged
+at a pinned commit and checked by `tools/check-vendor`.
+
+## Licence
+
+GPL-3.0 (`LICENSE`), with the training-data permission in
+`LICENSE-TRAINING-DATA`.
