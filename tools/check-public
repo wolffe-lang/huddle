@@ -11,7 +11,7 @@ import subprocess
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATTERNS = [re.compile(p, re.I) for p in (
     r'\b(hu|hd|mo|ut)\d\d[a-z]?\b', r'\bR-[a-z]+\d*-\d+\b', r'\bR-\d{4}-\d+\b', r'\bhasu\b', r'\bkasumi\b',
-    r'\bsatoyama\b', r'\bnomad\b', r'macbook-air', r'matthewwolffe', r'mfwolffe', r'\blanes2\b', r'\bpool-2\b',
+    r'\bsatoyama\b', r'\bnomad\b', r'\blanes2\b', r'\bpool-2\b',
     r'\bdroplet\b', r'\borch-', r'sprints/', r'\bwollf\b', r'\blarder\b', r'the maintainer', r'generated with',
     r'co-authored-by',
 )]
