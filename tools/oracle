@@ -8,12 +8,21 @@ output, standard error and the tree left behind: names, kinds, modes, sizes,
 contents, link targets and modification times to the nanosecond. Every run
 has LC_ALL=C, TZ=UTC, SHELL=/bin/sh, umask 022 and a scratch HOME.
 
+Compressed output (standard output, and files ending in .gz, of a case that
+compresses) is compared by its rule instead of byte for byte, since the
+deflate stream inside a member is huddle's own: the same members, each with
+the same header and trailer bytes, and GNU gzip reading huddle's output to
+the bytes it reads from its own. The size rows also hold each deflate stream
+to at most ceil(1.03 x GNU gzip's) + 16 bytes, and print each level's totals.
+
 The cases: dz-* decompress GNU gzip's members (in place, -k, -c, zcat, -dc,
 standard input, -t) at levels 1, 6 and 9, from standard input and from a
-named file; bad-isize-* hold the length error. The self-test runs GNU gzip
-against itself through the same engine.
+named file; bad-isize-* hold the length error; rt-* compress the corpus at
+every level in place and with -c (and with -k, from standard input, -n and
+-N at level 6), plus the messages around compressing; size-* hold the size
+bound. The self-test runs GNU gzip against itself through the same engine.
 
-    tools/oracle [--bin PATH] [--only NAME] [--list] [--self-test]
+    tools/oracle [--bin PATH] [--only NAME] [--prefix TEXT] [--list] [--self-test]
 """
 import argparse
 import hashlib
@@ -23,8 +32,10 @@ import pathlib
 import random
 import shutil
 import stat
+import struct
 import subprocess
 import sys
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GNU_BIN = ROOT / '.oracle' / 'gzip' / 'bin'
@@ -34,10 +45,13 @@ T0 = 1700000000
 
 
 class Case:
-    """One comparison: fixtures, a command line, standard input."""
+    """One comparison: fixtures, a command line, standard input. A case that
+    compresses compares its compressed output by rule; one that sizes also
+    holds the size bound at its level."""
 
-    def __init__(self, name, argv, setup=None, stdin=b'', timeout=60):
+    def __init__(self, name, argv, setup=None, stdin=b'', timeout=60, compressed=False, level=None):
         self.name, self.argv, self.setup, self.stdin, self.timeout = name, argv, setup, stdin, timeout
+        self.compressed, self.level = compressed, level
 
 
 def gnu_member(data, level, named=None):
@@ -64,9 +78,39 @@ def inputs():
             ('mix', text + noise + b'\0' * 50000 + text)]
 
 
+def compression_inputs():
+    """The compression corpus: nothing, one byte, text, a sorted word list,
+    fixed-width binary records, noise, zeros, sizes either side of 32 KiB and
+    64 KiB, runs of 258 and 259 bytes, a block repeated at a distance of
+    exactly 32768 bytes and of one more, and a short repetitive text."""
+    rand = random.Random(2)
+    text = b''.join(b'line %d of the corpus, with some words repeated words\n' % i for i in range(2000))
+    parts = [b'ka', b'lo', b'mi', b'ne', b'su', b'ta', b'vo', b'ri', b'en', b'ar', b'ul', b'is']
+    words = sorted({b''.join(rand.choice(parts) for _ in range(rand.randint(2, 6))) for _ in range(30000)})
+    binary = b''.join(struct.pack('<IHHd', i * 7919 % 65536, i & 0xffff, i * 31 & 0xff, i / 7.0) for i in range(8000))
+    noise = rand.randbytes(70000)
+    mix = text + noise
+    block = rand.randbytes(1000)
+    far = block + rand.randbytes(32768 - 1000) + block
+    too_far = block + rand.randbytes(32769 - 1000) + block
+    return [('empty', b''), ('one', b'a'), ('text', text), ('wordlist', b'\n'.join(words) + b'\n'),
+            ('binary', binary), ('random', noise), ('zeros', b'\0' * 200000),
+            ('w32k-less', mix[:32767]), ('w32k', mix[:32768]), ('w32k-more', mix[:32769]),
+            ('w64k-less', mix[:65535]), ('w64k', mix[:65536]), ('w64k-more', mix[:65537]),
+            ('run258', b'r' * 258), ('run259', b'r' * 259), ('far', far), ('too-far', too_far),
+            ('small', b'hello\n' * 100)]
+
+
 def fixture(name, data, mode=0o644):
     def setup(work):
         put(work, name, data, mode=mode)
+    return setup
+
+
+def fixtures(*items):
+    def setup(work):
+        for name, data in items:
+            put(work, name, data)
     return setup
 
 
@@ -103,8 +147,54 @@ def plant_cases():
             Case('bad-isize-inplace', ['gunzip', 'x.gz'], setup)]
 
 
+def compression_cases():
+    """rt-*: the corpus compressed by huddle and read by GNU gzip, at every
+    level, in place and to standard output; at level 6 also -k, standard
+    input, -n and -N; and the messages around compressing."""
+    out = []
+    corpus = compression_inputs()
+    for label, data in corpus:
+        setup = fixture('x', data, mode=0o640)
+        for level in range(1, 10):
+            stem = 'rt-%s-%d' % (label, level)
+            flag = '-%d' % level
+            out += [Case(stem + '-inplace', ['gzip', flag, 'x'], setup, compressed=True),
+                    Case(stem + '-c', ['gzip', flag, '-c', 'x'], setup, compressed=True)]
+        out += [Case('rt-%s-6-keep' % label, ['gzip', '-k', 'x'], setup, compressed=True),
+                Case('rt-%s-6-stdin' % label, ['gzip'], None, stdin=data, compressed=True),
+                Case('rt-%s-6-n' % label, ['gzip', '-n', 'x'], setup, compressed=True),
+                Case('rt-%s-6-N' % label, ['gzip', '-N', '-c', 'x'], setup, compressed=True)]
+    text = corpus[2][1]
+    small = corpus[-1][1]
+    out += [Case('rt-two-files-c', ['gzip', '-c', 'a', 'b'], fixtures(('a', text), ('b', small)), compressed=True),
+            Case('rt-two-files-inplace', ['gzip', 'a', 'b'], fixtures(('a', text), ('b', small)), compressed=True),
+            Case('rt-path-name', ['gzip', '-c', 'sub/b'], fixture('sub/b', small), compressed=True),
+            Case('rt-fast', ['gzip', '--fast', '-c', 'x'], fixture('x', text), compressed=True),
+            Case('rt-best', ['gzip', '--best', '-c', 'x'], fixture('x', text), compressed=True),
+            Case('rt-last-level-wins', ['gzip', '-9', '-1', '-c', 'x'], fixture('x', text), compressed=True),
+            Case('rt-already-gz', ['gzip', 'x.gz'], fixture('x.gz', small), compressed=True),
+            Case('rt-already-gz-q', ['gzip', '-q', 'x.gz'], fixture('x.gz', small), compressed=True),
+            Case('rt-already-gz-f', ['gzip', '-f', 'x.gz'], fixture('x.gz', small), compressed=True),
+            Case('rt-exists', ['gzip', 'a'], fixtures(('a', small), ('a.gz', b'old')), compressed=True),
+            Case('rt-exists-f', ['gzip', '-f', 'a'], fixtures(('a', small), ('a.gz', b'old')), compressed=True),
+            Case('rt-missing', ['gzip', 'nofile'], None, compressed=True),
+            Case('rt-missing-c', ['gzip', '-c', 'nofile', 'a'], fixture('a', small), compressed=True)]
+    return out
+
+
+def size_cases():
+    """size-*: each corpus input compressed to standard output at each level;
+    each deflate stream within ceil(1.03 x GNU gzip's) + 16 bytes."""
+    out = []
+    for label, data in compression_inputs():
+        for level in range(1, 10):
+            out.append(Case('size-%s-%d' % (label, level), ['gzip', '-%d' % level, '-c', 'x'], fixture('x', data),
+                            compressed=True, level=level))
+    return out
+
+
 def all_cases():
-    return decompression_cases() + plant_cases()
+    return decompression_cases() + plant_cases() + compression_cases() + size_cases()
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
@@ -116,8 +206,9 @@ def put(directory, name, data, mtime=T0, mode=0o644):
     return path
 
 
-def tree(directory):
-    """Everything under directory that a comparison looks at."""
+def tree(directory, keep_gz=False):
+    """Everything under directory that a comparison looks at; with keep_gz,
+    the bytes of each file ending in .gz instead of its size and digest."""
     out = {}
     for root, dirs, files in os.walk(directory):
         dirs.sort()
@@ -129,11 +220,16 @@ def tree(directory):
             if not stat.S_ISDIR(st.st_mode):
                 entry['mtime_ns'] = st.st_mtime_ns
             if stat.S_ISREG(st.st_mode):
-                entry['size'] = st.st_size
                 try:
-                    entry['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    data = path.read_bytes()
                 except OSError as error:
                     entry['unreadable'] = error.strerror
+                else:
+                    if keep_gz and name.endswith('.gz'):
+                        entry['bytes'] = data
+                    else:
+                        entry['size'] = st.st_size
+                        entry['sha256'] = hashlib.sha256(data).hexdigest()
             elif stat.S_ISLNK(st.st_mode):
                 entry['link'] = os.readlink(path)
             out[str(path.relative_to(directory))] = entry
@@ -173,37 +269,143 @@ def run(case, side, bindir):
         status, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as expired:
         status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
-    return {'status': status, 'stdout': out, 'stderr': err, 'tree': tree(work)}
+    return {'status': status, 'stdout': out, 'stderr': err, 'tree': tree(work, case.compressed)}
 
 
-def differences(want, got):
+def members(data):
+    """A gzip stream split into members, each (header, deflate stream,
+    trailer); None when it is not one."""
+    out = []
+    at = 0
+    while at < len(data):
+        if data[at:at + 3] != b'\x1f\x8b\x08' or len(data) - at < 18:
+            return None
+        flg = data[at + 3]
+        p = at + 10
+        try:
+            if flg & 4:
+                p += 2 + (data[p] | data[p + 1] << 8)
+            if flg & 8:
+                p = data.index(b'\0', p) + 1
+            if flg & 16:
+                p = data.index(b'\0', p) + 1
+        except (ValueError, IndexError):
+            return None
+        if flg & 2:
+            p += 2
+        stream = zlib.decompressobj(-15)
+        try:
+            stream.decompress(data[p:])
+        except zlib.error:
+            return None
+        if not stream.eof or len(stream.unused_data) < 8:
+            return None
+        end = len(data) - len(stream.unused_data)
+        out.append((data[at:p], data[p:end], data[end:end + 8]))
+        at = end + 8
+    return out
+
+
+def gnu_reads(data):
+    done = subprocess.run([str(GNU_BIN / 'gzip'), '-dc'], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    return done.returncode, done.stdout, done.stderr
+
+
+def bound(gnu_bytes):
+    """ceil(1.03 x n) + 16, in integers."""
+    return (103 * gnu_bytes + 99) // 100 + 16
+
+
+def by_rule(want, got, sized, sizes):
+    """Why got (huddle's compressed bytes) fails the rule against want (GNU
+    gzip's), or None. A sized comparison adds each member's pair of deflate
+    sizes (GNU gzip's, huddle's) to sizes."""
+    if want == got and not sized:
+        return None
+    a, b = members(want), members(got)
+    if a is None:
+        return 'gnu output does not parse'
+    if b is None:
+        return 'not gzip members'
+    if len(a) != len(b):
+        return '%d members, gnu %d' % (len(b), len(a))
+    for i, ((ha, da, ta), (hb, db, tb)) in enumerate(zip(a, b)):
+        if ha != hb:
+            return 'member %d header %s, gnu %s' % (i, hb.hex(), ha.hex())
+        if ta != tb:
+            return 'member %d trailer %s, gnu %s' % (i, tb.hex(), ta.hex())
+        if sized:
+            sizes.append((len(da), len(db)))
+            if len(db) > bound(len(da)):
+                return 'member %d deflate %d bytes, bound %d (gnu %d)' % (i, len(db), bound(len(da)), len(da))
+    if gnu_reads(got) != gnu_reads(want):
+        return 'GNU gzip -dc reads other bytes'
+    return None
+
+
+def plain(tree_value):
+    """A tree with compressed bytes shown by length."""
+    return {name: {k: ('%d bytes' % len(v) if k == 'bytes' else v) for k, v in entry.items()}
+            for name, entry in tree_value.items()}
+
+
+def differences(case, want, got, sizes):
     found = []
-    for field in ('status', 'stdout', 'stderr', 'tree'):
+    for field in ('status', 'stderr'):
         if want[field] != got[field]:
             found.append(field)
+    if not case.compressed:
+        for field in ('stdout', 'tree'):
+            if want[field] != got[field]:
+                found.append(field)
+        return found
+    problem = by_rule(want['stdout'], got['stdout'], case.level is not None, sizes)
+    if problem:
+        found.append('stdout (%s)' % problem)
+    shape = lambda t: {n: {k: v for k, v in e.items() if k != 'bytes'} for n, e in t.items()}
+    if shape(want['tree']) != shape(got['tree']):
+        found.append('tree')
+    for name, entry in want['tree'].items():
+        other = got['tree'].get(name, {})
+        if 'bytes' in entry and 'bytes' in other:
+            problem = by_rule(entry['bytes'], other['bytes'], case.level is not None, sizes)
+            if problem:
+                found.append('%s (%s)' % (name, problem))
     return found
 
 
 def show(value):
     if isinstance(value, bytes):
         return repr(value[:300]) + (' ...[%d bytes]' % len(value) if len(value) > 300 else '')
+    if isinstance(value, dict):
+        value = plain(value)
     return json.dumps(value, sort_keys=True)[:600]
 
 
 def compare(cases, left, right, label):
     failed = 0
+    totals = {}
     for case in cases:
         want = run(case, 'gnu', left)
         got = run(case, label, right)
-        bad = differences(want, got)
+        sizes = []
+        bad = differences(case, want, got, sizes)
+        if case.level is not None:
+            gnu_total, ours = totals.get(case.level, (0, 0))
+            totals[case.level] = (gnu_total + sum(g for g, _ in sizes), ours + sum(h for _, h in sizes))
         if bad:
             failed += 1
             print('FAIL %s: %s differs' % (case.name, ', '.join(bad)), flush=True)
-            for field in bad:
-                print('  gnu    %s: %s' % (field, show(want[field])))
-                print('  %-6s %s: %s' % (label, field, show(got[field])))
+            for field in ('status', 'stdout', 'stderr', 'tree'):
+                if any(item.startswith(field) for item in bad):
+                    print('  gnu    %s: %s' % (field, show(want[field])))
+                    print('  %-6s %s: %s' % (label, field, show(got[field])))
         else:
             print('PASS %s' % case.name, flush=True)
+    for level in sorted(totals):
+        g, h = totals[level]
+        print('SIZE level=%d gnu=%d %s=%d ratio=%.4f' % (level, g, label, h, h / g if g else 0.0))
     return failed
 
 
@@ -217,13 +419,15 @@ def self_test_cases():
             Case('self-compress-stdout', ['gzip', '-c', 'a.txt'], one_file),
             Case('self-missing-operand', ['gzip', 'nofile'], one_file),
             Case('self-zcat-stdin', ['zcat'], None, stdin=subprocess.run(
-                [str(GNU_BIN / 'gzip'), '-c'], input=text, stdout=subprocess.PIPE, check=True).stdout)]
+                [str(GNU_BIN / 'gzip'), '-c'], input=text, stdout=subprocess.PIPE, check=True).stdout),
+            Case('self-rule-in-place', ['gzip', 'a.txt'], one_file, compressed=True, level=6)]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'native' / 'huddle')
     parser.add_argument('--only')
+    parser.add_argument('--prefix')
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
@@ -247,9 +451,10 @@ def main():
     if not args.bin.is_file():
         print('FAIL oracle: huddle is not built: %s' % args.bin)
         return 1
-    cases = [c for c in cases if args.only is None or c.name == args.only]
-    if args.only is not None and not cases:
-        print('FAIL oracle: no case named %s' % args.only)
+    cases = [c for c in cases if (args.only is None or c.name == args.only) and
+             (args.prefix is None or c.name.startswith(args.prefix))]
+    if (args.only is not None or args.prefix is not None) and not cases:
+        print('FAIL oracle: no case named %s' % (args.only or args.prefix + '*'))
         return 1
     failed = compare(cases, GNU_BIN, programs('huddle', args.bin), 'huddle')
     if failed:
