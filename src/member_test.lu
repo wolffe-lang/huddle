@@ -1,0 +1,71 @@
+//! member: false
+//! Unit rows for the gzip member writer: the bytes GNU gzip 1.15 wrote for
+//! an empty input at levels 6, 1 and 9 and for one byte (its header, its one
+//! fixed block and its trailer are fixed by the format), the header it wrote
+//! for a named file, and members that the reader takes back whole.
+
+use std.fs
+use flate
+use gz
+
+fn hex(b: List[byte]) -> str {
+    let digits = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    for v in b {
+        (mut out).push(digits[v as int >> 4])
+        (mut out).push(digits[v as int & 15])
+    }
+    str_from_utf8(out) else "?"
+}
+
+fn member(data: List[byte], named: bool, name: str, mtime: int, level: int) -> List[byte] {
+    var input = flate.input_bytes(data, 65536)
+    var out = flate.bits_bytes()
+    let origin = gz.Origin { named: named, name: copy name, mtime: mtime }
+    let _ = gz.encode(mut input, mut out, origin, level) else |_| { return List[byte]() }
+    out.collected
+}
+
+fn text_bytes(n: int) -> List[byte] {
+    var out = List[byte]()
+    var i = 0
+    while out.len < n {
+        for b in "line {i} of the probe text, with some words repeated words\n".bytes() {
+            if out.len < n { (mut out).push(b) }
+        }
+        i += 1
+    }
+    out
+}
+
+fn main() {
+    let none = List[byte]()
+    // gzip, gzip -1 and gzip -9 reading nothing from standard input.
+    assert(hex(member(none, false, "", 0, 6)) == "1f8b080000000000000303000000000000000000")
+    assert(hex(member(none, false, "", 0, 1)) == "1f8b080000000000040303000000000000000000")
+    assert(hex(member(none, false, "", 0, 9)) == "1f8b080000000000020303000000000000000000")
+    print("PASS member-empty")
+    // printf a | gzip
+    assert(
+        hex(member("a".bytes(), false, "", 0, 6)) == "1f8b08000000000000034b040043beb7e801000000",
+    )
+    print("PASS member-one-byte")
+    // gzip -c a.txt, the file's time 1700000000: FNAME, MTIME, XFL 0, OS 3.
+    let text = text_bytes(118890)
+    let named = member(text, true, "a.txt", 1700000000, 6)
+    var head = List[byte]()
+    for i in 0..16 { (mut head).push(named[i]) }
+    assert(hex(head) == "1f8b080800f153650003612e74787400")
+    // Its trailer: the CRC-32 and length GNU gzip wrote (32db94fd, 118890).
+    var tail = List[byte]()
+    for i in named.len - 8..named.len { (mut tail).push(named[i]) }
+    assert(hex(tail) == "fd94db326ad00100")
+    print("PASS member-header-trailer")
+    for level in 1..10 {
+        let m = member(text, true, "a.txt", 1700000000, level)
+        var input = flate.input_bytes(m, 4096)
+        let rep = gz.decode(mut input, fs.stdout(), false, "x.gz", false)
+        assert(rep.status == 0 && rep.notes.len == 0 && rep.made == text.len)
+    }
+    print("PASS member-read-back")
+}
