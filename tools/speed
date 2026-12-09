@@ -3,17 +3,19 @@
 host and the same input, each the minimum of several interleaved runs.
 
 speed-dc decompresses one member GNU gzip made at level 6 from a fixed,
-seeded corpus, to /dev/null, with `gzip -dc` and with `huddle -dc`. Each
-side's output must equal the corpus, and huddle's CPU time may be at most
-the bound times GNU gzip's (50 by default): a loose gate that catches a
-quadratic, not a performance target. The measured ratio is printed on a
-RATIO line in every record, so a later, tighter bound has a history to
-start from.
+seeded corpus of about 77 MB, to /dev/null, with `gzip -dc` and with
+`huddle -dc`; each side's output must equal the corpus. speed-c1, speed-c6
+and speed-c9 compress a fifth of that corpus (about 15 MB) at levels 1, 6
+and 9, to /dev/null; once, huddle's member must be read back by GNU gzip to
+the corpus. In every row huddle's CPU time may be at most the bound times
+GNU gzip's (50 by default): a loose gate that catches a quadratic, not a
+performance target. Each measured ratio is printed on a RATIO line in every
+record, so a later, tighter bound has a history to start from.
 
 The time is the child's own (user plus system, from wait4), so a busy host
 slows the measurement less than wall time would.
 
-    tools/speed [--bin PATH] [--gnu PATH] [--runs N] [--bound X]
+    tools/speed [--bin PATH] [--gnu PATH] [--runs N] [--bound X] [--only ROW]
 """
 import argparse
 import hashlib
@@ -26,20 +28,23 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORK = ROOT / 'target' / 'speed'
 ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh'}
+ROWS = ('speed-dc', 'speed-c1', 'speed-c6', 'speed-c9')
 
 
-def corpus():
-    """About 70 MB: numbered text lines, noise, zeros and hexadecimal words."""
+def corpus(share=1):
+    """About 77 MB, or a share of each part: numbered text lines, noise, zeros
+    and hexadecimal words."""
     rand = random.Random(1)
-    text = b''.join(b'line %d of the speed corpus, with some words repeated words\n' % i for i in range(800000))
-    noise = rand.randbytes(8 * 1024 * 1024)
-    words = b' '.join(b'%x' % rand.getrandbits(20) for _ in range(1600000))
-    return text + noise + b'\0' * (8 * 1024 * 1024) + words
+    text = b''.join(b'line %d of the speed corpus, with some words repeated words\n' % i
+                    for i in range(800000 // share))
+    noise = rand.randbytes(8 * 1024 * 1024 // share)
+    words = b' '.join(b'%x' % rand.getrandbits(20) for _ in range(1600000 // share))
+    return text + noise + b'\0' * (8 * 1024 * 1024 // share) + words
 
 
 def cpu(argv, path):
     """Run argv with path on standard input and /dev/null on standard output;
-    its CPU seconds and peak resident KiB."""
+    its CPU seconds."""
     with open(path, 'rb') as inp, open(os.devnull, 'wb') as out:
         pid = os.posix_spawn(argv[0], argv, dict(ENV, HOME=str(WORK)),
                              file_actions=[(os.POSIX_SPAWN_DUP2, inp.fileno(), 0),
@@ -48,42 +53,66 @@ def cpu(argv, path):
     code = os.waitstatus_to_exitcode(status)
     if code != 0:
         raise RuntimeError('%s exited %d' % (argv[0], code))
-    rss = usage.ru_maxrss // 1024 if sys.platform == 'darwin' else usage.ru_maxrss
-    return usage.ru_utime + usage.ru_stime, rss
+    return usage.ru_utime + usage.ru_stime
+
+
+def output(argv, path):
+    with path.open('rb') as inp:
+        return subprocess.run(argv, stdin=inp, stdout=subprocess.PIPE, env=ENV).stdout
+
+
+def measure(row, gnu_argv, huddle_argv, path, runs, bound):
+    """Interleaved runs of both sides on path; the row's verdict."""
+    times = {'gnu': [], 'huddle': []}
+    for run in range(runs):
+        for label, argv in (('gnu', gnu_argv), ('huddle', huddle_argv)):
+            seconds = cpu(argv, path)
+            times[label].append(seconds)
+            print('%s run %d %s cpu=%.4f s' % (row, run, label, seconds), flush=True)
+    g, h = min(times['gnu']), min(times['huddle'])
+    ratio = h / g if g > 0 else float('inf')
+    print('RATIO %s huddle/gnu=%.2f gnu=%.4f s huddle=%.4f s runs=%d host=%s' %
+          (row, ratio, g, h, runs, sys.platform))
+    if ratio > bound:
+        print('FAIL %s: huddle took %.2f times GNU gzip\'s CPU (bound %g)' % (row, ratio, bound))
+        return 1
+    print('PASS %s ratio=%.2f bound=%g' % (row, ratio, bound))
+    return 0
 
 
 def speed_dc(gnu, huddle, runs, bound):
     data = corpus()
-    WORK.mkdir(parents=True, exist_ok=True)
     member = WORK / 'speed-dc.gz'
     member.write_bytes(subprocess.run([str(gnu), '-6', '-c'], input=data, stdout=subprocess.PIPE, check=True,
                                       env=ENV).stdout)
     want = hashlib.sha256(data).hexdigest()
     print('speed-dc corpus bytes=%d sha256=%s member bytes=%d' % (len(data), want, member.stat().st_size))
     for label, prog in (('gnu', gnu), ('huddle', huddle)):
-        with member.open('rb') as inp:
-            made = subprocess.run([str(prog), '-dc'], stdin=inp, stdout=subprocess.PIPE, env=ENV).stdout
-        if hashlib.sha256(made).hexdigest() != want:
+        if hashlib.sha256(output([str(prog), '-dc'], member)).hexdigest() != want:
             print('FAIL speed-dc: %s -dc did not give the corpus back' % label)
             return 1
-    times = {'gnu': [], 'huddle': []}
-    peak = {'gnu': 0, 'huddle': 0}
-    for run in range(runs):
-        for label, prog in (('gnu', gnu), ('huddle', huddle)):
-            seconds, rss = cpu([str(prog), '-dc'], member)
-            times[label].append(seconds)
-            peak[label] = max(peak[label], rss)
-            print('speed-dc run %d %s cpu=%.4f s peak=%d KiB' % (run, label, seconds, rss), flush=True)
+    verdict = measure('speed-dc', [str(gnu), '-dc'], [str(huddle), '-dc'], member, runs, bound)
     member.unlink()
-    g, h = min(times['gnu']), min(times['huddle'])
-    ratio = h / g if g > 0 else float('inf')
-    print('RATIO speed-dc huddle/gnu=%.2f gnu=%.4f s huddle=%.4f s runs=%d host=%s' %
-          (ratio, g, h, runs, sys.platform))
-    if ratio > bound:
-        print('FAIL speed-dc: huddle took %.2f times GNU gzip\'s CPU (bound %g)' % (ratio, bound))
+    return verdict
+
+
+def speed_c(level, gnu, huddle, runs, bound):
+    row = 'speed-c%d' % level
+    data = corpus(5)
+    source = WORK / 'speed-c.in'
+    source.write_bytes(data)
+    flag = '-%d' % level
+    made = output([str(huddle), flag, '-c'], source)
+    theirs = output([str(gnu), flag, '-c'], source)
+    print('%s corpus bytes=%d sha256=%s member bytes=%d gnu=%d' %
+          (row, len(data), hashlib.sha256(data).hexdigest(), len(made), len(theirs)))
+    back = subprocess.run([str(gnu), '-dc'], input=made, stdout=subprocess.PIPE, env=ENV)
+    if back.returncode != 0 or back.stdout != data:
+        print('FAIL %s: GNU gzip did not read huddle\'s member back to the corpus' % row)
         return 1
-    print('PASS speed-dc ratio=%.2f bound=%g' % (ratio, bound))
-    return 0
+    verdict = measure(row, [str(gnu), flag, '-c'], [str(huddle), flag, '-c'], source, runs, bound)
+    source.unlink()
+    return verdict
 
 
 def main():
@@ -92,12 +121,23 @@ def main():
     parser.add_argument('--gnu', type=pathlib.Path, default=ROOT / '.oracle' / 'gzip' / 'bin' / 'gzip')
     parser.add_argument('--runs', type=int, default=5)
     parser.add_argument('--bound', type=float, default=50.0)
+    parser.add_argument('--only', choices=ROWS)
     args = parser.parse_args()
     for label, path in (('GNU gzip', args.gnu), ('huddle', args.bin)):
         if not path.is_file():
             print('FAIL speed: %s is not there: %s' % (label, path))
             return 1
-    return speed_dc(args.gnu.resolve(), args.bin.resolve(), args.runs, args.bound)
+    WORK.mkdir(parents=True, exist_ok=True)
+    gnu, huddle = args.gnu.resolve(), args.bin.resolve()
+    failed = 0
+    for row in ROWS:
+        if args.only not in (None, row):
+            continue
+        if row == 'speed-dc':
+            failed += speed_dc(gnu, huddle, args.runs, args.bound)
+        else:
+            failed += speed_c(int(row[-1]), gnu, huddle, args.runs, args.bound)
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':
