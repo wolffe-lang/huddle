@@ -1,0 +1,13 @@
+# Code copied unchanged from other wolffe-lang repositories. Each copy keeps
+# the source's path, starts with an origin header, and below that header is
+# the source file byte for byte at the pinned commit. The digests were read
+# from a clone at the commit and from the repository's raw files, and agree.
+# tools/check-vendor holds every copy to them.
+[den]
+repo = "wolffe-lang/den"
+commit = "52fa11a47dc6f7c2afb40a2cab238b05bb507690"
+
+[den.files]
+"src/zlib/inflate.lu" = "7476ee91306e95d76458ff7cb3873c29e2e8092393ef65b8b855afb527efe4b7"
+"src/zlib/deflate.lu" = "c88b1387bad3688316f0e73e1b932d8cd14cc1391f81722e0a008c2530328379"
+"src/zlib/huffman.lu" = "f191d8b53f76c8de343404582db2d3edd6a1ab28ed5ba3aab7f7420c9b2d7f6a"

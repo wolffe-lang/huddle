@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Every vendored file is its source's bytes below a fixed origin header.
+
+vendored.toml names each source repository, its commit and, per file, the
+SHA-256 of the source file at that commit. A copy passes when it begins with
+the header this tool writes for it (repository, commit, path) and the bytes
+after the header have that digest. --fetch also reads each source file from
+the repository at the pinned commit and checks it against the pin.
+
+    tools/check-vendor [--fetch] [--header REPO PATH]
+"""
+import hashlib
+import pathlib
+import subprocess
+import sys
+import tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def header(repo, commit, path):
+    return ('// Copied unchanged from %s at commit\n'
+            '// %s, path %s.\n'
+            '// Everything below this header is that file byte for byte;\n'
+            '// tools/check-vendor holds it to the digest in vendored.toml.\n'
+            '//\n') % (repo, commit, path)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def main():
+    pins = tomllib.loads((ROOT / 'vendored.toml').read_text())
+    if sys.argv[1:2] == ['--header']:
+        repo, path = sys.argv[2], sys.argv[3]
+        name = [k for k, v in pins.items() if v['repo'] == repo][0]
+        sys.stdout.write(header(repo, pins[name]['commit'], path))
+        return 0
+    fetch = '--fetch' in sys.argv[1:]
+    bad = 0
+    count = 0
+    for name, source in pins.items():
+        for path, expected in source['files'].items():
+            count += 1
+            row = 'vendor-%s %s' % (name, path)
+            copy = ROOT / path
+            if not copy.is_file():
+                print('FAIL %s: the copy is missing' % row)
+                bad += 1
+                continue
+            data = copy.read_bytes()
+            head = header(source['repo'], source['commit'], path).encode()
+            if not data.startswith(head):
+                print('FAIL %s: the origin header is missing or changed' % row)
+                bad += 1
+                continue
+            body = sha(data[len(head):])
+            if body != expected:
+                print('FAIL %s: below the header the digest is %s, pinned %s' % (row, body, expected))
+                bad += 1
+                continue
+            if fetch:
+                url = 'https://raw.githubusercontent.com/%s/%s/%s' % (source['repo'], source['commit'], path)
+                got = subprocess.run(['curl', '--fail', '--silent', '--location', '--retry', '3', url],
+                                     stdout=subprocess.PIPE)
+                if got.returncode != 0 or sha(got.stdout) != expected:
+                    print('FAIL %s: the source at the pinned commit does not match the pin' % row)
+                    bad += 1
+                    continue
+            print('PASS %s' % row)
+    if bad:
+        print('FAIL check-vendor %d of %d copies' % (bad, count))
+        return 1
+    print('PASS check-vendor %d copies%s' % (count, ', sources fetched' if fetch else ''))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, KeyError, IndexError, ValueError) as error:
+        print('FAIL check-vendor: ' + str(error))
+        raise SystemExit(1)
