@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""The streaming memory rows: huddle's peak resident size compressing and
+decompressing one member of 4 GiB + 1 bytes of zeros, each through a pipe.
+
+memory-4g-c writes the zeros into huddle's `gzip -c` (the default level) and
+keeps its member in a file; the member's trailer must hold the zeros' CRC-32
+and the length 1 (4 GiB + 1 modulo 2^32), and GNU gzip's `-t` must accept
+it. memory-4g-dc sends that member through huddle's `gzip -dc` and reads its
+output back here, counting it and checking that every byte is zero. Each
+huddle runs under /usr/bin/time, a small parent, so the peak is huddle's own
+and not inherited from this script; the same parent around /bin/true gives
+the floor, printed beside. Each peak must be under the limit (32 MiB).
+
+    tools/memory [--bin PATH] [--gnu PATH] [--size BYTES] [--limit-kib KIB]
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WORK = ROOT / 'target' / 'memory'
+CHUNK = 1 << 20
+
+
+def timed(argv, record):
+    """argv under /usr/bin/time, reporting the peak to record (Linux) or to
+    standard error (macOS)."""
+    if sys.platform == 'darwin':
+        return ['/usr/bin/time', '-l'] + argv
+    return ['/usr/bin/time', '-o', str(record), '-f', '%M'] + argv
+
+
+def peak_kib(stderr, record):
+    if sys.platform == 'darwin':
+        found = re.search(rb'(\d+)\s+maximum resident set size', stderr)
+        return int(found.group(1)) // 1024 if found else -1
+    return int(record.read_text().split()[-1])
+
+
+def floor_kib(env):
+    record = WORK / 'floor.rss'
+    done = subprocess.run(timed(['/bin/true'], record), stderr=subprocess.PIPE, env=env, check=True)
+    return peak_kib(done.stderr, record)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'release' / 'huddle')
+    parser.add_argument('--gnu', type=pathlib.Path, default=ROOT / '.oracle' / 'gzip' / 'bin' / 'gzip')
+    parser.add_argument('--size', type=int, default=4 * 1024 ** 3 + 1)
+    parser.add_argument('--limit-kib', type=int, default=32 * 1024)
+    args = parser.parse_args()
+    for label, path in (('GNU gzip', args.gnu), ('huddle', args.bin)):
+        if not path.is_file():
+            print('FAIL memory: %s is not there: %s' % (label, path))
+            return 1
+    subprocess.run(['rm', '-rf', str(WORK)], check=True)
+    WORK.mkdir(parents=True)
+    env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh', 'HOME': str(WORK),
+           'TMPDIR': str(WORK)}
+    huddle = str(args.bin.resolve())
+    floor = floor_kib(env)
+    zero = memoryview(bytes(CHUNK))
+    member = WORK / 'big.gz'
+    failed = 0
+
+    start = time.monotonic()
+    crc = 0
+    with member.open('wb') as out:
+        child = subprocess.Popen(timed([huddle, '-c'], WORK / 'c.rss'), stdin=subprocess.PIPE, stdout=out,
+                                 stderr=subprocess.PIPE, env=env)
+        left = args.size
+        try:
+            while left > 0:
+                n = min(left, CHUNK)
+                child.stdin.write(zero[:n])
+                crc = zlib.crc32(zero[:n], crc)
+                left -= n
+            child.stdin.close()
+        except BrokenPipeError:
+            pass
+        stderr = child.stderr.read()
+        status = child.wait()
+    seconds = time.monotonic() - start
+    tail = member.read_bytes()[-8:] if member.stat().st_size >= 8 else b''
+    stored_crc = int.from_bytes(tail[:4], 'little') if tail else -1
+    stored_len = int.from_bytes(tail[4:], 'little') if tail else -1
+    gnu_test = subprocess.run([str(args.gnu), '-t', str(member)], env=env, stderr=subprocess.PIPE)
+    result = dict(bytes=args.size, status=status, peak_kib=peak_kib(stderr, WORK / 'c.rss'), floor_kib=floor,
+                  limit_kib=args.limit_kib, member_bytes=member.stat().st_size, trailer_crc='%08x' % stored_crc,
+                  crc='%08x' % crc, trailer_length=stored_len, gnu_test_status=gnu_test.returncode,
+                  seconds=round(seconds, 1))
+    print('memory-4g-c %s' % json.dumps(result), flush=True)
+    ok = (status == 0 and 0 <= result['peak_kib'] < args.limit_kib and stored_crc == crc and
+          stored_len == args.size % 2 ** 32 and gnu_test.returncode == 0)
+    if ok:
+        print('PASS memory-4g-c peak %d KiB, floor %d KiB, limit %d KiB' % (result['peak_kib'], floor,
+                                                                             args.limit_kib))
+    else:
+        print('FAIL memory-4g-c')
+        failed += 1
+
+    start = time.monotonic()
+    count = 0
+    nonzero = 0
+    with member.open('rb') as inp:
+        child = subprocess.Popen(timed([huddle, '-dc'], WORK / 'dc.rss'), stdin=inp, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env=env)
+        while True:
+            chunk = child.stdout.read(CHUNK)
+            if not chunk:
+                break
+            count += len(chunk)
+            nonzero += len(chunk) - chunk.count(0)
+        stderr = child.stderr.read()
+        status = child.wait()
+    seconds = time.monotonic() - start
+    result = dict(bytes=args.size, status=status, peak_kib=peak_kib(stderr, WORK / 'dc.rss'), floor_kib=floor,
+                  limit_kib=args.limit_kib, made_bytes=count, nonzero_bytes=nonzero, seconds=round(seconds, 1))
+    print('memory-4g-dc %s' % json.dumps(result), flush=True)
+    ok = status == 0 and 0 <= result['peak_kib'] < args.limit_kib and count == args.size and nonzero == 0
+    if ok:
+        print('PASS memory-4g-dc peak %d KiB, floor %d KiB, limit %d KiB' % (result['peak_kib'], floor,
+                                                                              args.limit_kib))
+    else:
+        print('FAIL memory-4g-dc')
+        failed += 1
+    member.unlink()
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('FAIL memory: %s' % error)
+        raise SystemExit(1)
