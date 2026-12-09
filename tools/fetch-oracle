@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Build GNU gzip 1.15 from its signed release tarball, never reading its source.
+
+Adapted from wolffe-lang/hoard tools/fetch-oracle at 043449f2 (identity shape
+from wolffe-lang/scent tools/fetch-oracle.py at 19e0148061df). The tarball is
+checked by digest twice and by its signer's fingerprint, configured, built
+and installed under the pinned prefix (the installed gunzip and zcat scripts
+name it), and every installed program's digest is recorded in
+.oracle/identity.json. Runs only in the pinned Linux container, at /work.
+
+    tools/fetch-oracle [--verify]
+"""
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import sys
+import tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PROGRAMS = ('gzip', 'gunzip', 'zcat')
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def fetch(urls, path):
+    """The first of urls that answers, saved at path; the url used."""
+    for url in urls:
+        if not url:
+            continue
+        result = subprocess.run(['curl', '--fail', '--location', '--retry', '4', '--retry-delay', '2',
+                                 '--connect-timeout', '20', '--max-time', '120', url, '-o', str(path)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return url
+    raise ValueError('could not fetch %s from %s' % (path.name, ' or '.join(u for u in urls if u)))
+
+
+def verify_source(source, signature, keyring, home, pin):
+    for _ in range(2):
+        if digest(source) != pin['sha256']:
+            raise ValueError('source SHA-256 mismatch')
+    result = subprocess.run(['gpg', '--batch', '--homedir', str(home), '--no-default-keyring', '--keyring',
+                             str(keyring), '--status-fd', '1', '--verify', str(signature), str(source)],
+                            capture_output=True)
+    valid = [line.split()[2] for line in result.stdout.splitlines()
+             if line.startswith(b'[GNUPG:] VALIDSIG ') and len(line.split()) > 2]
+    if result.returncode != 0 or pin['signing_fingerprint'].encode() not in valid:
+        raise ValueError('signature failed or signer fingerprint mismatch')
+    return digest(keyring)
+
+
+def check_environment(pin):
+    if platform.system() != 'Linux':
+        raise ValueError('build and run the oracle in the pinned Linux container')
+    prefix = pathlib.Path(pin['gzip']['prefix'])
+    if prefix != ROOT / '.oracle' / 'gzip':
+        raise ValueError('the oracle is built at %s; this checkout is at %s' % (prefix, ROOT))
+    packages = pathlib.Path('/opt/oracle-packages.tsv')
+    expected = pin['environment'].get('packages_sha256')
+    if not packages.is_file() or digest(packages) != expected:
+        raise ValueError('oracle package closure differs from pin')
+    line = subprocess.check_output(['ldd', '--version']).splitlines()[0].decode()
+    if line != pin['environment']['glibc_line']:
+        raise ValueError('libc identity mismatch')
+    return prefix
+
+
+def build_key(pin):
+    inputs = dict(environment=pin['environment'], gzip={k: v for k, v in pin['gzip'].items() if k != 'binary_sha256'})
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
+def verify_installed(prefix, pin, identity):
+    gz = prefix / 'bin' / 'gzip'
+    for name in PROGRAMS:
+        path = prefix / 'bin' / name
+        if not path.is_file() or digest(path) != identity['programs'][name]:
+            raise ValueError('installed %s differs from its recorded digest' % name)
+    first = subprocess.check_output([str(gz), '--version']).splitlines()[0].decode()
+    if first != pin['gzip']['version_line']:
+        raise ValueError('oracle version mismatch')
+    pinned = pin['gzip'].get('binary_sha256', '')
+    actual = identity['programs']['gzip']
+    if pinned:
+        if actual != pinned:
+            raise ValueError('binary SHA-256 mismatch: built %s, pinned %s' % (actual, pinned))
+        print('fetch-oracle: gzip binary matches the pin %s' % pinned)
+    else:
+        print('UNPINNED oracle-binary sha256=%s (pin it in huddle-oracle.toml)' % actual)
+
+
+def main():
+    pin = tomllib.loads((ROOT / 'huddle-oracle.toml').read_text())
+    prefix = check_environment(pin)
+    stage = ROOT / '.oracle'
+    stamp = stage / 'identity.json'
+    key = build_key(pin)
+    if stamp.is_file():
+        identity = json.loads(stamp.read_text())
+        if identity.get('build_key') != key:
+            raise ValueError('oracle build inputs changed; remove .oracle and build again')
+        verify_installed(prefix, pin, identity)
+        print('fetch-oracle: staged oracle verified')
+        return
+    if '--verify' in sys.argv:
+        raise ValueError('oracle not staged')
+    for name, value in [('LC_ALL', 'C'), ('TZ', 'UTC'), ('SHELL', '/bin/sh')]:
+        os.environ[name] = value
+    stage.mkdir(exist_ok=True)
+    os.environ.update(HOME=str(stage / 'home'), TMPDIR=str(stage / 'tmp'))
+    for folder in ('home', 'tmp', 'downloads', 'keys', 'unseen', 'build', 'logs'):
+        (stage / folder).mkdir(exist_ok=True)
+    os.umask(0o022)
+    keyring = stage / 'keys' / 'gnu-keyring.gpg'
+    fetch([pin['keyring']['url'], pin['keyring'].get('mirror')], keyring)
+    home = stage / 'keys' / 'home'
+    home.mkdir(mode=0o700, exist_ok=True)
+    item = pin['gzip']
+    base = 'gzip-' + item['version']
+    source = stage / 'downloads' / (base + '.tar.xz')
+    signature = stage / 'downloads' / (base + '.tar.xz.sig')
+    used = fetch([item['url'], item.get('mirror')], source)
+    fetch([used + '.sig'], signature)
+    keyring_hash = verify_source(source, signature, keyring, home, item)
+    unseen = stage / 'unseen'
+    build = stage / 'build'
+    # The source is unpacked only for configure and make: no file in it is opened here.
+    subprocess.run(['tar', '-xJf', str(source), '-C', str(unseen)], check=True)
+    env = dict(os.environ)
+    steps = [('configure', [str(unseen / base / 'configure')] + item['configure']), ('make', ['make', '-j2']),
+             ('install', ['make', 'install'])]
+    for name, command in steps:
+        with (stage / 'logs' / ('gzip-' + name + '.opaque.log')).open('wb') as log:
+            subprocess.run(command, cwd=build, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    shutil.rmtree(unseen)
+    shutil.rmtree(build)
+    identity = {
+        'build_key': key,
+        'packages': pathlib.Path('/opt/oracle-packages.tsv').read_text(),
+        'source_url': used,
+        'source_sha256': digest(source),
+        'keyring_sha256_observed': keyring_hash,
+        'programs': {name: digest(prefix / 'bin' / name) for name in PROGRAMS},
+        'version': subprocess.check_output([str(prefix / 'bin' / 'gzip'), '--version']).decode(),
+    }
+    stamp.write_text(json.dumps(identity, sort_keys=True, indent=2) + '\n')
+    verify_installed(prefix, pin, identity)
+    print('fetch-oracle: built and verified the signed oracle')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+        print('fetch-oracle: REFUSED: ' + str(error), file=sys.stderr)
+        raise SystemExit(1)
