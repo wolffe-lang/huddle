@@ -21,10 +21,9 @@ signing_fingerprint = "155D3FC500C834486D1EEA677FD9FCCB000BEEEE"
 # this one path (the CI mount).
 prefix = "/work/.oracle/gzip"
 configure = ["--prefix=/work/.oracle/gzip"]
-# The Linux binary's digest is read from the first build in the container
-# and pinned in the next change; until then tools/fetch-oracle prints it on
-# an UNPINNED line.
-binary_sha256 = ""
+# The Linux binary's digest, as two separate builds in the container printed
+# it; tools/fetch-oracle refuses a build that differs.
+binary_sha256 = "16538d0adc34a9430aa794a64d5a901f3570ebd0fcd736750717753529287f80"
 
 [keyring]
 url = "https://ftp.gnu.org/gnu/gnu-keyring.gpg"
