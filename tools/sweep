@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""The level sweep's inputs and the check of the committed level table.
+
+The nine levels in src/flate/deflate.lu were chosen by a sweep whose record is
+tools/sweep-record.jsonl. Its 21 inputs are listed with their lengths and
+SHA-256 digests in tools/sweep-inputs.json: the comparison corpus of
+tools/oracle, a fifth of the speed corpus of tools/speed, and two files cut
+from one compiler release archive, wolf 0.2.45 for aarch64-apple-darwin:
+every std/*.lu member, in member-name order, joined (`std-sources`), and
+bytes 8 MiB to 16 MiB of its `wolf` binary (`wolf-slice`). They are the
+record's exact inputs, so every host makes the same bytes from that archive:
+`stage` fetches it by the digest in the manifest, on Linux as on macOS, and
+it is only read, never run. Any digest that differs, the archive's or an
+input's, is refused by name.
+
+`check` is the gate leaf sweep-table. For each level 1 to 9 it compresses
+each input with huddle (`-n -c` from standard input; the deflate stream
+is the member less its 18 header and trailer bytes) and requires every input
+within ceil(1.03 x GNU gzip's) + 16 bytes and the level's total no larger
+than GNU gzip's: the committed table is feasible on the record's inputs.
+GNU gzip's sizes are the record's; with --gnu they are measured again and
+must equal it.
+
+    tools/sweep stage
+    tools/sweep inputs
+    tools/sweep check --bin PATH [--gnu PATH]
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import resource
+import shutil
+import subprocess
+import sys
+import tarfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / 'tools' / 'sweep-inputs.json'
+RECORD = ROOT / 'tools' / 'sweep-record.jsonl'
+STAGE = ROOT / '.sweep'
+WORK = ROOT / 'target' / 'sweep'
+ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh'}
+
+
+class Refused(Exception):
+    pass
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def bound(n):
+    return (103 * n + 99) // 100 + 16
+
+
+def stage(manifest):
+    """The archive in .sweep/, fetched once and checked on every use."""
+    archive = manifest['archive']
+    path = STAGE / archive['name']
+    if not path.is_file():
+        STAGE.mkdir(parents=True, exist_ok=True)
+        part = STAGE / (archive['name'] + '.part')
+        offline = os.environ.get('HUDDLE_ARCHIVE_DIR')
+        if offline and (pathlib.Path(offline) / archive['name']).is_file():
+            shutil.copyfile(pathlib.Path(offline) / archive['name'], part)
+        else:
+            subprocess.run(['curl', '--fail', '--location', '--silent', '--show-error', '--retry', '4',
+                            '--retry-delay', '2', '--connect-timeout', '20', '--max-time', '300',
+                            archive['url'], '-o', str(part)], check=True)
+        if digest(part) != archive['sha256']:
+            part.unlink()
+            raise Refused('sweep-stage: %s SHA-256 mismatch' % archive['name'])
+        part.rename(path)
+    for _ in range(2):
+        if digest(path) != archive['sha256']:
+            raise Refused('sweep-stage: %s SHA-256 mismatch' % archive['name'])
+    return path
+
+
+def make_inputs(manifest):
+    """The 21 inputs, in the manifest's order, each checked; a list of paths."""
+    archive = manifest['archive']
+    path = STAGE / archive['name']
+    if not path.is_file():
+        raise Refused('sweep-stage: %s is not staged (run tools/sweep stage)' % archive['name'])
+    if digest(path) != archive['sha256']:
+        raise Refused('sweep-stage: %s SHA-256 mismatch' % archive['name'])
+    made = {}
+    for label, data in load('oracle_tool', ROOT / 'tools' / 'oracle').compression_inputs():
+        made[label] = data
+    made['speed-corpus'] = load('speed_tool', ROOT / 'tools' / 'speed').corpus(5)
+    prefix = archive['prefix'] + '/'
+    with tarfile.open(path, 'r:gz') as source:
+        std = sorted((m for m in source.getmembers()
+                      if m.isfile() and m.name.startswith(prefix + 'std/') and m.name.endswith('.lu')),
+                     key=lambda m: m.name.encode())
+        made['std-sources'] = b''.join(source.extractfile(m).read() for m in std)
+        cut = manifest['wolf-slice']
+        binary = source.extractfile(prefix + cut['member']).read()
+        made['wolf-slice'] = binary[cut['offset']:cut['offset'] + cut['bytes']]
+    out = WORK / 'in'
+    out.mkdir(parents=True, exist_ok=True)
+    paths, failed = [], []
+    for row in manifest['inputs']:
+        data = made.get(row['label'])
+        if data is None or len(data) != row['bytes'] or hashlib.sha256(data).hexdigest() != row['sha256']:
+            failed.append(row['label'])
+            continue
+        target = out / row['label']
+        target.write_bytes(data)
+        paths.append(target)
+    if failed:
+        raise Refused('\n'.join('sweep-input %s: not the recorded bytes' % label for label in failed))
+    return paths
+
+
+def deflate_size(argv, path):
+    with path.open('rb') as inp:
+        done = subprocess.run(argv, stdin=inp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
+    if done.returncode != 0:
+        raise Refused('sweep-table: %s exited %d on %s' % (argv[0], done.returncode, path.name))
+    return len(done.stdout) - 18
+
+
+def read_record():
+    if not RECORD.is_file():
+        raise Refused('sweep-table: no record at tools/sweep-record.jsonl')
+    rows = [json.loads(line) for line in RECORD.read_text().splitlines() if line.strip()]
+    gnu = {row['gnu']: row['sizes'] for row in rows if 'gnu' in row}
+    if sorted(gnu) != list(range(1, 10)):
+        raise Refused('sweep-table: the record lacks GNU gzip sizes at some level')
+    return rows, gnu
+
+
+def check(args, manifest):
+    rows, recorded = read_record()
+    paths = make_inputs(manifest)
+    huddle = str(args.bin.resolve())
+    failed = 0
+    for level in range(1, 10):
+        if args.gnu:
+            gnu = {p.name: deflate_size([str(args.gnu.resolve()), '-%d' % level, '-n', '-c'], p) for p in paths}
+            for label in sorted(gnu):
+                if gnu[label] != recorded[level].get(label):
+                    print('FAIL sweep-gnu level %d %s: %d, the record has %s' % (level, label, gnu[label],
+                                                                               recorded[level].get(label)))
+                    failed += 1
+        else:
+            gnu = {p.name: recorded[level][p.name] for p in paths}
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        mine = {p.name: deflate_size([huddle, '-%d' % level, '-n', '-c'], p) for p in paths}
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        seconds = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+        over = [label for label in mine if mine[label] > bound(gnu[label])]
+        total, gnu_total = sum(mine.values()), sum(gnu.values())
+        print('SWEEP level=%d huddle=%d gnu=%d slack=%d cpu=%.2f s' % (level, total, gnu_total,
+                                                                      gnu_total - total, seconds), flush=True)
+        for label in over:
+            print('FAIL sweep-table level %d %s: %d > %d' % (level, label, mine[label], bound(gnu[label])))
+            failed += 1
+        if total > gnu_total:
+            print('FAIL sweep-table level %d total: %d > %d' % (level, total, gnu_total))
+            failed += 1
+    if failed:
+        print('FAIL sweep-table %d rows' % failed)
+        return 1
+    print('PASS sweep-table 9 levels, %d inputs' % len(paths))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('command', choices=['stage', 'inputs', 'check'])
+    parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'release' / 'huddle')
+    parser.add_argument('--gnu', type=pathlib.Path)
+    args = parser.parse_args()
+    manifest = json.loads(MANIFEST.read_text())
+    try:
+        if args.command == 'stage':
+            path = stage(manifest)
+            print('PASS sweep-stage %s %s' % (path.name, manifest['archive']['sha256']))
+            return 0
+        if args.command == 'inputs':
+            for path in make_inputs(manifest):
+                print('PASS sweep-input %s %d' % (path.name, path.stat().st_size))
+            return 0
+        return check(args, manifest)
+    except Refused as error:
+        for line in str(error).splitlines():
+            print('FAIL ' + line)
+        return 1
+    except (OSError, subprocess.CalledProcessError, tarfile.TarError, KeyError) as error:
+        print('FAIL sweep: %s' % error)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,28 @@
+{
+ "archive": {"name": "wolf-0.2.45-aarch64-apple-darwin.tar.gz", "url": "https://github.com/wolffe-lang/wolf-lang/releases/download/v0.2.45/wolf-0.2.45-aarch64-apple-darwin.tar.gz", "sha256": "6e6525a462715b55c535ecc92477254ee76aa270643c49742ba23c9005a25c0d", "prefix": "wolf-0.2.45-aarch64-apple-darwin"},
+ "std-sources": {"members": "std/**/*.lu", "order": "member name, bytewise"},
+ "wolf-slice": {"member": "wolf", "offset": 8388608, "bytes": 8388608},
+ "inputs": [
+  {"label": "empty", "bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+  {"label": "one", "bytes": 1, "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"},
+  {"label": "text", "bytes": 110890, "sha256": "5f1fb2a0c2f0cd0c8994fab62fcc7f33b866e3e878ce997fa66ec6e8d94b45cd"},
+  {"label": "wordlist", "bytes": 202854, "sha256": "4c54c3227a2a905421e433ac7b737751bd53a7083e23d95f76db4d710ba78f54"},
+  {"label": "binary", "bytes": 128000, "sha256": "f5627329941bd44852db7124b0e9fd0bd83c4e0ffabc216baa621c1c1c1194c7"},
+  {"label": "random", "bytes": 70000, "sha256": "6b03b34689e5a5c1812149e9c7a0bddafa44b9b415dcb160eb9a78fc358c8b44"},
+  {"label": "zeros", "bytes": 200000, "sha256": "4cbbd9be0cba685835755f827758705db5a413c5494c34262cd25946a73e7582"},
+  {"label": "w32k-less", "bytes": 32767, "sha256": "a33654ecd0e693a6b5c1cabafe493928aeca7a3f0bfbcef1d3f951ad04781f04"},
+  {"label": "w32k", "bytes": 32768, "sha256": "793a6712717d0c6b1e96f8c60d1de14fb534e0aa42fb9614520ef11885a2466d"},
+  {"label": "w32k-more", "bytes": 32769, "sha256": "a4a4e4ffe42a71d499281b637b27ef67ad65061e49aa787ae35aca096c400acb"},
+  {"label": "w64k-less", "bytes": 65535, "sha256": "d2b65a9949e56ba5e88d9dd257156436ceff50d452665e1ec045124c2bd1032e"},
+  {"label": "w64k", "bytes": 65536, "sha256": "6cf7fb8a6b5e8145404eb56280acdaf53dbf8079b38ff1c8094fc57f469a7555"},
+  {"label": "w64k-more", "bytes": 65537, "sha256": "f5b2f8e35d41e6a08df49cb6e7a993188ee6b8493673b6102020f22b5f2feba6"},
+  {"label": "run258", "bytes": 258, "sha256": "de1f9697df7adb044f7d277e8751ae76308891ee26438acd59cdcd242db8a509"},
+  {"label": "run259", "bytes": 259, "sha256": "cf5a019c36edc9d24b11cb928899bc6d97c5c420aefdec4f9828785fb43a6e05"},
+  {"label": "far", "bytes": 33768, "sha256": "39089656fdfd4dc896b0ab0ccaf88c0aeee4421994924a08775f2ae07527d383"},
+  {"label": "too-far", "bytes": 33769, "sha256": "82831729a21c08f9ae0a4d9ec4fc927a0f1132d0d88ebe8529d8fda57d7a756e"},
+  {"label": "small", "bytes": 600, "sha256": "55a67d99d824efff02a01df25056daecafe4c8ab6cdc8e455a93ae930d3e58d3"},
+  {"label": "std-sources", "bytes": 1577562, "sha256": "f76f5aaece13d1f95261e200d342c7fa01fd2031c0f95227cd26a43a13af2587"},
+  {"label": "wolf-slice", "bytes": 8388608, "sha256": "69803bec9ab307f38270e8b4f74546f5424a42619eddea26565438d07426a3d1"},
+  {"label": "speed-corpus", "bytes": 15383022, "sha256": "6617ef322467070813c8e5cbcbd0f9b6fd5fe3a6a7ef12120798f8c2a1a4c953"}
+ ]
+}
