@@ -145,6 +145,7 @@ def fetch(a):
         while got is None:
             rounds += 1
             if rounds > 1:
+                break
                 left = [s for s in order if s[1] is not None and s[0] not in absent]
                 gap = max(pause * 10, 0.1)
                 if not left or time.monotonic() + gap >= min(file_end, deadline):
