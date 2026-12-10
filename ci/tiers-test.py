@@ -64,6 +64,26 @@ class Tiers(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.module.verdict('full', {'linux': {'result': 'success'}, 'macos': {'result': 'failure'}})
 
+    def test_sweep_is_dispatched_only(self):
+        self.assertEqual(self.module.select('workflow_dispatch', {}, '', 'sweep'), 'sweep')
+
+    def test_no_label_selects_the_sweep(self):
+        for names in (['sweep'], ['sweep', 'full-matrix']):
+            payload = {'pull_request': {'labels': [{'name': n} for n in names]}}
+            self.assertNotEqual(self.module.select('pull_request', payload, '', 'sweep'), 'sweep')
+
+    def test_push_and_nightly_never_sweep(self):
+        self.assertEqual(self.module.select('push', {}, 'refs/heads/trunk', 'sweep'), 'full')
+        self.assertEqual(self.module.select('schedule', {}, '', 'sweep'), 'full')
+
+    def test_sweep_plans_linux_only(self):
+        self.assertEqual(self.module.legs('sweep'), {'tier': 'sweep', 'linux': 'true', 'macos': 'false'})
+
+    def test_sweep_verdict_requires_linux(self):
+        self.module.verdict('sweep', {'linux': {'result': 'success'}, 'macos': {'result': 'skipped'}})
+        with self.assertRaises(ValueError):
+            self.module.verdict('sweep', {'linux': {'result': 'failure'}, 'macos': {'result': 'skipped'}})
+
 
 if __name__ == '__main__':
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tiers))
