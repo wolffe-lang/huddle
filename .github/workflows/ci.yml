@@ -96,6 +96,14 @@ jobs:
       # the runner's and permission rows are an ordinary user's.
       - name: Create the output directories the runner owns
         run: mkdir -p target/home target/tmp target/probe
+      # The sweep's inputs are cut from one compiler release archive (the
+      # macOS one, on every host); it is fetched by its digest and only read.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .sweep
+          key: huddle-sweep-archive-${{ hashFiles('tools/sweep-inputs.json') }}
+      - name: Fetch the sweep's archive by digest (read, never run)
+        run: python3 -I tools/sweep stage
       - name: Stage the verified compiler and the signed oracle
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle /bin/sh -ec 'umask 022; python3 -I tools/fetch-toolchain; python3 -I tools/fetch-oracle'
       - name: Execute every Linux gate leaf
@@ -106,7 +114,7 @@ jobs:
       # verdict is the step above.
       - name: Show the size totals, speed ratios and memory peaks measured here
         if: ${{ !cancelled() }}
-        run: grep -E '^ *(SIZE|RATIO) |memory-4g' target/gate-linux.log || echo 'the gate log holds no measurements'
+        run: grep -E '^ *(SIZE|RATIO|SWEEP) |memory-4g' target/gate-linux.log || echo 'the gate log holds no measurements'
       - name: Probe GNU gzip 1.15 (observations of the oracle, not a verdict)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/probe --out target/probe
@@ -145,6 +153,12 @@ jobs:
           key: huddle-macos-${{ runner.arch }}-${{ hashFiles('wolf-toolchain.toml', 'tools/fetch-toolchain') }}
       - name: Stage the complete pinned toolchain
         run: python3 -I tools/fetch-toolchain
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .sweep
+          key: huddle-sweep-archive-${{ hashFiles('tools/sweep-inputs.json') }}
+      - name: Fetch the sweep's archive by digest (read, never run)
+        run: python3 -I tools/sweep stage
       - name: Execute every macOS gate leaf
         env:
           TIER: ${{ needs.plan.outputs.tier }}
