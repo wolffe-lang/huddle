@@ -102,6 +102,11 @@ jobs:
         env:
           TIER: ${{ needs.plan.outputs.tier }}
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/gate --host linux --tier "$TIER" 2>&1 | tee target/gate-linux.log
+      # The measurements this host made, gathered from the gate's log; the
+      # verdict is the step above.
+      - name: Show the size totals, speed ratios and memory peaks measured here
+        if: ${{ !cancelled() }}
+        run: grep -E '^ *(SIZE|RATIO) |memory-4g' target/gate-linux.log || echo 'the gate log holds no measurements'
       - name: Probe GNU gzip 1.15 (observations of the oracle, not a verdict)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/probe --out target/probe
