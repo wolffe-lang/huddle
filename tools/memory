@@ -54,7 +54,7 @@ def main():
     parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'release' / 'huddle')
     parser.add_argument('--gnu', type=pathlib.Path, default=ROOT / '.oracle' / 'gzip' / 'bin' / 'gzip')
     parser.add_argument('--size', type=int, default=4 * 1024 ** 3 + 1)
-    parser.add_argument('--limit-kib', type=int, default=32 * 1024)
+    parser.add_argument('--limit-kib', type=int, default=1024)
     args = parser.parse_args()
     for label, path in (('GNU gzip', args.gnu), ('huddle', args.bin)):
         if not path.is_file():
