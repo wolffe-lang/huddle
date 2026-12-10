@@ -80,6 +80,20 @@ dated package snapshot):
 `tools/oracle --only NAME` runs one comparison case. `tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
+CI builds that image with no network: every package it installs is a file of
+`ci/oracle-inputs.lock`, named by its size and SHA512 from Ubuntu's signed
+package indexes. `ci/oracle-inputs` fetches the files first and takes each
+from the first source that gives exactly those bytes: the Actions cache; the
+archive's pool, which holds every version still current, is mirrored apart
+from the others and says at once when it has a file no more; Launchpad's
+librarian, which keeps every version ever published; and Ubuntu's snapshot
+archive. The pool goes first because it stayed fast and whole through the
+snapshot archive's outage of December 2026, when the librarian was slow too.
+A source that fails two files in a row is asked last until it gives one
+again; one that answers that it has no such file has not failed. A file no
+source gives ends the step with `FETCH-FAILURE`, exit 75: a fetch failure,
+not a verdict.
+
 ## Sources
 
 RFC 1950, 1951 and 1952; GNU gzip's manual and `--help`; POSIX.1-2024
