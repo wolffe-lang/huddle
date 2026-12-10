@@ -10,7 +10,7 @@ URI is the file in Ubuntu's snapshot archive, SIZE and the digest are the
 ones Ubuntu's signed Packages index gives for that version. For every file of
 SET this tries, in order, until one gives the locked size and digest:
 
-  cache      OUT/debs/<file> already there (the Actions cache restores it)
+  cache      OUT/debs/<pool file> already there (the Actions cache restores it)
   librarian  Launchpad's librarian by the pool file's name (BASE, default
              https://launchpad.net/ubuntu/+archive/primary/+files/), once
   snapshot   the lock's URI, three times with pauses of 10 and 20 s
@@ -23,9 +23,16 @@ ORACLE_INPUTS_FILE_SECONDS (180), the whole set at most --budget (1800). A
 remote source that fails two files in a row is skipped for the rest of the
 set. Bytes that are not the lock's are refused (`MISMATCH FILE from SOURCE`)
 and the next source is tried. A file no source gives ends the run with
-`FETCH-FAILURE oracle-inputs: FILE: tried cache, librarian, snapshot, archive`
-and exit 75: a fetch failure, never a verdict. Exit 0 prints
-`FETCH OK files=N bytes=B` and how many each source gave.
+`FETCH-FAILURE oracle-inputs: FILE: cache, librarian, snapshot, archive` and
+exit 75, a set that outruns its budget with `FETCH-FAILURE oracle-inputs:
+FILE: the set outran its N s budget`: a fetch failure, never a verdict. FILE
+is the pool file's name (the URI's last part), as the files are kept. A lock
+that cannot be read as one exits 1: that is the repository's error.
+
+Each file fetched prints `FETCHED FILE bytes=N source=URL` (the URL that gave
+it, after redirects) and goes in OUT/sources.txt as `FILE BYTES SHA256 URL`.
+Exit 0 prints `SET NAME files=N bytes=B cache=C librarian=L snapshot=S
+archive=A`, then `FETCH OK`.
 """
 import argparse
 import hashlib
@@ -60,7 +67,8 @@ def lock_rows(path, want):
             url = urllib.parse.urlsplit(f[1])
             if url.scheme != 'https' and url.hostname != '127.0.0.1':
                 raise SystemExit('oracle-inputs: REFUSED %s: the snapshot is read over https' % f[1])
-            rows.append({'uri': f[1], 'file': f[2], 'size': int(f[3]), 'algo': algo, 'hex': hexd.lower()})
+            rows.append({'uri': f[1], 'file': f[1].rsplit('/', 1)[1], 'size': int(f[3]), 'algo': algo,
+                         'hex': hexd.lower()})
     if not rows:
         raise SystemExit('oracle-inputs: REFUSED no lines for set %s in %s' % (want, path))
     return rows
@@ -79,7 +87,7 @@ def get(url, file_deadline, read_seconds):
                 raise TimeoutError('the per-file limit')
             b = r.read(1 << 20)
             if not b:
-                return b''.join(chunks)
+                return b''.join(chunks), r.geturl()
             chunks.append(b)
 
 
@@ -94,21 +102,24 @@ def fetch(a):
     failures = {'librarian': 0, 'snapshot': 0, 'archive': 0}
     used = {'cache': 0, 'librarian': 0, 'snapshot': 0, 'archive': 0}
     total = 0
+    sources = []
     for row in rows:
         target = debs / row['file']
-        if target.is_file() and good(row, target.read_bytes()):
-            used['cache'] += 1
-            total += row['size']
-            continue
+        if target.is_file():
+            data = target.read_bytes()
+            if good(row, data):
+                used['cache'] += 1
+                total += row['size']
+                sources.append('%s %d %s cache\n' % (row['file'], row['size'], hashlib.sha256(data).hexdigest()))
+                continue
         if target.exists():
             say('MISMATCH %s from cache; fetching it again' % row['file'])
             target.unlink()
         m = SNAPSHOT.match(row['uri'])
-        pool = row['uri'].rsplit('/', 1)[1]
-        sources = [('librarian', a.librarian + pool, 1), ('snapshot', row['uri'], 3),
-                   ('archive', a.archive + m.group(2) if m else None, 1)]
-        got = None
-        for label, url, tries in sources:
+        order = [('librarian', a.librarian + row['file'], 1), ('snapshot', row['uri'], 3),
+                 ('archive', a.archive + m.group(2) if m else None, 1)]
+        got = served = None
+        for label, url, tries in order:
             if url is None:
                 continue
             if failures[label] >= 2:
@@ -118,7 +129,7 @@ def fetch(a):
                     say('FETCH-FAILURE oracle-inputs: %s: the set outran its %d s budget' % (row['file'], a.budget))
                     return FETCH_FAILURE
                 try:
-                    data = get(url, min(time.monotonic() + file_seconds, deadline), read_seconds)
+                    data, final = get(url, min(time.monotonic() + file_seconds, deadline), read_seconds)
                 except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
                     say('try %s %s %d of %d: %s' % (label, row['file'], n + 1, tries, getattr(e, 'reason', e)))
                     if n + 1 < tries:
@@ -127,18 +138,18 @@ def fetch(a):
                 if not good(row, data):
                     say('MISMATCH %s from %s (%d bytes)' % (row['file'], label, len(data)))
                     break
-                got = data
+                got, served = data, final
                 break
             if got is not None:
                 failures[label] = 0
                 used[label] += 1
-                say('FETCHED %s bytes=%d source=%s' % (row['file'], len(got), label))
+                say('FETCHED %s bytes=%d source=%s' % (row['file'], len(got), served))
                 break
             failures[label] += 1
             if failures[label] == 2:
-                say('%s skipped for the rest of the set after two files in a row it did not give' % label)
+                say('%s skipped for the rest of the set after 2 consecutive failures' % label)
         if got is None:
-            say('FETCH-FAILURE oracle-inputs: %s: tried cache, librarian, snapshot, archive' % row['file'])
+            say('FETCH-FAILURE oracle-inputs: %s: cache, librarian, snapshot, archive' % row['file'])
             print('::error title=Oracle input fetch failure::%s: no source gave its locked bytes; '
                   'no gate leaf ran.' % row['file'], flush=True)
             return FETCH_FAILURE
@@ -146,12 +157,15 @@ def fetch(a):
         partial.write_bytes(got)
         os.replace(partial, target)
         total += row['size']
+        sources.append('%s %d %s %s\n' % (row['file'], len(got), hashlib.sha256(got).hexdigest(), served))
     keep = {r['file'] for r in rows}
     for stray in debs.iterdir():
         if stray.name not in keep:
             stray.unlink()
-    say('FETCH OK files=%d bytes=%d cache=%d librarian=%d snapshot=%d archive=%d'
-        % (len(rows), total, used['cache'], used['librarian'], used['snapshot'], used['archive']))
+    (Path(a.out) / 'sources.txt').write_text(''.join(sources))
+    say('SET %s files=%d bytes=%d cache=%d librarian=%d snapshot=%d archive=%d'
+        % (a.set, len(rows), total, used['cache'], used['librarian'], used['snapshot'], used['archive']))
+    say('FETCH OK')
     return 0
 
 

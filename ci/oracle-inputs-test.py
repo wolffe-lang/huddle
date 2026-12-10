@@ -150,7 +150,7 @@ class Fetch(unittest.TestCase):
         lib, snap, pool = Source(self, status=503), Source(self, status=503), Source(self, status=500)
         p = rig.run(rig.lock(snap.base), lib.base, pool.base + 'ubuntu/')
         self.assertEqual(p.returncode, 75, 'none\n' + p.all)
-        self.assertRegex(p.all, r'FETCH-FAILURE oracle-inputs: pkg0_1\.0-1_amd64\.deb: tried cache, librarian, snapshot, archive',
+        self.assertRegex(p.all, r'FETCH-FAILURE oracle-inputs: pkg0_1\.0-1_amd64\.deb: cache, librarian, snapshot, archive',
                          'none-named')
         self.assertLess(p.seconds, 60, 'none-within-bounds')
 
