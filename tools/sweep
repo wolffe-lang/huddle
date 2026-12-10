@@ -21,9 +21,23 @@ than GNU gzip's: the committed table is feasible on the record's inputs.
 GNU gzip's sizes are the record's; with --gnu they are measured again and
 must equal it.
 
+`run` repeats the sweep on this host into a new record: GNU gzip's sizes at
+each level and its CPU seconds on the speed corpus (the least of 3); phase A,
+24 settings of the farthest three-byte match and the block size at one middle
+search, by total size; phase B, with phase A's choice, 216 settings of lazy
+threshold, good length, nice length and chain length, each with its CPU
+seconds over all the inputs (src/sweep.lu, built here, deflates them).
+`select` applies the rule the table was chosen by: at each level the setting
+with the least CPU (then the smaller total) among those keeping every input
+within the bound and the total no larger than GNU gzip's. Run on a fresh
+record it says where this host's choice and the committed record's differ:
+an observation only, since CPU time is the host's, and never a gate.
+
     tools/sweep stage
     tools/sweep inputs
     tools/sweep check --bin PATH [--gnu PATH]
+    tools/sweep run --gnu PATH [--out FILE] [--helper PATH]
+    tools/sweep select [RECORD]
 """
 import argparse
 import hashlib
@@ -146,6 +160,130 @@ def read_record():
     return rows, gnu
 
 
+def split_record(rows):
+    gnu = {row['gnu']: row for row in rows if 'gnu' in row}
+    return gnu, [row for row in rows if row.get('phase') == 'A'], [row for row in rows if row.get('phase') == 'B']
+
+
+def choose(rows):
+    """The table the rule picks from a record: level -> phase B row (or None)."""
+    gnu, _, phase_b = split_record(rows)
+    chosen = {}
+    for level in range(1, 10):
+        sizes = gnu[level]['sizes']
+        total = sum(sizes.values())
+        feasible = [row for row in phase_b if row['total'] <= total and
+                    all(row['sizes'][label] <= bound(n) for label, n in sizes.items())]
+        chosen[level] = min(feasible, key=lambda row: (row['cpu'], row['total'])) if feasible else None
+    return chosen
+
+
+def setting(row):
+    return 'lazy %d good %d nice %d chain %d far %d block %d' % (
+        row['lazy'], row['good'], row['nice'], row['chain'], row['far'], row['block'])
+
+
+def select(args):
+    path = args.record or RECORD
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    _, phase_a, phase_b = split_record(rows)
+    best = min(phase_a, key=lambda row: row['total'])
+    print('phase A: %d settings, least total at far %d block %d' % (len(phase_a), best['far'], best['block']))
+    print('phase B: %d settings' % len(phase_b))
+    chosen = choose(rows)
+    committed = choose([json.loads(line) for line in RECORD.read_text().splitlines() if line.strip()])
+    for level in range(1, 10):
+        row, theirs = chosen[level], committed[level]
+        if row is None:
+            print('TABLE level=%d none feasible' % level)
+        else:
+            print('TABLE level=%d %s cpu=%.3f total=%d' % (level, setting(row), row['cpu'], row['total']))
+        if path != RECORD:
+            mine = setting(row) if row else 'none'
+            same = mine == (setting(theirs) if theirs else 'none')
+            print('OBSERVE sweep-select level=%d %s' % (level, 'same as the committed record' if same else
+                                                         'moved from %s' % (setting(theirs) if theirs else 'none')))
+    return 0
+
+
+def cpu_run(argv, stdin_path=None):
+    """argv's CPU seconds (user plus system, from wait4) and its output."""
+    actions = []
+    inp = open(stdin_path, 'rb') if stdin_path else None
+    if inp:
+        actions.append((os.POSIX_SPAWN_DUP2, inp.fileno(), 0))
+    rd, wr = os.pipe()
+    actions.append((os.POSIX_SPAWN_DUP2, wr, 1))
+    pid = os.posix_spawn(argv[0], argv, ENV, file_actions=actions)
+    os.close(wr)
+    chunks = []
+    while True:
+        chunk = os.read(rd, 1 << 16)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(rd)
+    _, status, usage = os.wait4(pid, 0)
+    if inp:
+        inp.close()
+    if os.waitstatus_to_exitcode(status) != 0:
+        raise Refused('sweep-run: %s exited %d' % (argv[0], os.waitstatus_to_exitcode(status)))
+    return usage.ru_utime + usage.ru_stime, b''.join(chunks)
+
+
+def run(args, manifest):
+    if not args.gnu:
+        raise Refused('sweep-run: --gnu is required')
+    paths = make_inputs(manifest)
+    helper = args.helper or WORK / 'helper'
+    if not args.helper:
+        env = dict(os.environ, WOLF_STD=str(ROOT / '.wolf-bin' / 'std'), SHELL='/bin/sh', LC_ALL='C')
+        subprocess.run([str(ROOT / '.wolf-bin' / 'wolf'), 'build', '--release', '--deny-warnings', 'src/sweep.lu',
+                        '-o', str(helper)], cwd=ROOT, env=env, check=True)
+    out = args.out or WORK / 'record.jsonl'
+    gnu = str(args.gnu.resolve())
+    with out.open('w') as log:
+        for level in range(1, 10):
+            sizes = {p.name: deflate_size([gnu, '-%d' % level, '-n', '-c'], p) for p in paths}
+            seconds = min(cpu_run([gnu, '-%d' % level, '-c'], paths[-1])[0] for _ in range(3))
+            log.write(json.dumps({'gnu': level, 'sizes': sizes, 'cpu': seconds}) + '\n')
+            print('gnu level %d total %d cpu %.4f' % (level, sum(sizes.values()), seconds), flush=True)
+
+        def one(phase, lazy, good, nice, chain, far, block):
+            argv = [str(helper)] + [str(x) for x in (lazy, good, nice, chain, far, block)] + [str(p) for p in paths]
+            seconds, text = cpu_run(argv)
+            sizes = {}
+            for line in text.decode().splitlines():
+                if not line.startswith('SIZE '):
+                    raise Refused('sweep-run: the helper said ' + line)
+                _, name, n = line.split(' ')
+                sizes[pathlib.Path(name).name] = int(n)
+            row = {'phase': phase, 'lazy': lazy, 'good': good, 'nice': nice, 'chain': chain, 'far': far,
+                   'block': block, 'cpu': seconds, 'sizes': sizes, 'total': sum(sizes.values())}
+            log.write(json.dumps(row) + '\n')
+            log.flush()
+            return row
+
+        best = None
+        for block in (4096, 8192, 16384, 32768):
+            for far in (1024, 2048, 4096, 8192, 16384, 32768):
+                row = one('A', 16, 8, 64, 64, far, block)
+                print('A block %d far %d total %d cpu %.3f' % (block, far, row['total'], row['cpu']), flush=True)
+                if best is None or row['total'] < best['total']:
+                    best = row
+        count = 0
+        for lazy in (0, 4, 16, 64, 258):
+            for chain in (2, 8, 32, 128, 512, 2048):
+                for nice in (8, 32, 128, 258):
+                    for good in ((259,) if lazy == 0 else (8, 259)):
+                        one('B', lazy, good, nice, chain, best['far'], best['block'])
+                        count += 1
+            print('B lazy %d done (%d settings)' % (lazy, count), flush=True)
+    print('PASS sweep-run %d settings into %s' % (count, out))
+    args.record = out
+    return select(args)
+
+
 def check(args, manifest):
     rows, recorded = read_record()
     paths = make_inputs(manifest)
@@ -184,9 +322,12 @@ def check(args, manifest):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['stage', 'inputs', 'check'])
+    parser.add_argument('command', choices=['stage', 'inputs', 'check', 'run', 'select'])
+    parser.add_argument('record', type=pathlib.Path, nargs='?')
     parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'release' / 'huddle')
     parser.add_argument('--gnu', type=pathlib.Path)
+    parser.add_argument('--out', type=pathlib.Path)
+    parser.add_argument('--helper', type=pathlib.Path, help='a built src/sweep.lu, instead of building it')
     args = parser.parse_args()
     manifest = json.loads(MANIFEST.read_text())
     try:
@@ -198,6 +339,11 @@ def main():
             for path in make_inputs(manifest):
                 print('PASS sweep-input %s %d' % (path.name, path.stat().st_size))
             return 0
+        if args.command == 'select':
+            return select(args)
+        if args.command == 'run':
+            WORK.mkdir(parents=True, exist_ok=True)
+            return run(args, manifest)
         return check(args, manifest)
     except Refused as error:
         for line in str(error).splitlines():
