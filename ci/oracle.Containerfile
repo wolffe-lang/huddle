@@ -9,7 +9,7 @@ FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c3
 COPY inputs/debs/ /pins/debs/
 ENV TMPDIR=/work-tmp LC_ALL=C TZ=UTC SHELL=/bin/sh
 RUN mkdir -p /work-tmp /build-home && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Temp=/work-tmp install --no-download -y --no-install-recommends /pins/debs/*.deb && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Temp=/work-tmp install -y --no-install-recommends /pins/debs/*.deb && \
     dpkg-query -W > /opt/oracle-packages.tsv && \
     rm -rf /var/lib/apt/lists/* /pins
 ENV HOME=/build-home

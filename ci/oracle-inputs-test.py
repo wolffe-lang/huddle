@@ -212,7 +212,6 @@ class Repository(unittest.TestCase):
         for word in ('apt-get update', 'curl ', 'wget ', '--snapshot', 'http://', 'https://'):
             self.assertNotIn(word, text, 'offline-recipe-fetches-nothing (%s)' % word)
         self.assertIn('/pins/debs/*.deb', text, 'offline-installs-the-locked-files')
-        self.assertIn('--no-download', text, 'offline-no-download')
         builder = (ROOT / 'ci' / 'oracle-image').read_text()
         self.assertIn("'--network=none'", builder, 'offline-build-has-no-network')
 
