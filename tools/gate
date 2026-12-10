@@ -5,7 +5,8 @@
 A leaf's own output is indented two spaces, except its `FAIL ` lines, which
 stay at column 0 so a record names every red row. Linux runs in the pinned
 oracle container and adds the leaves that need GNU gzip; macOS runs the rest.
-The full tier adds the 4 GiB memory rows on Linux.
+Both check the level table on the sweep's inputs (sweep-table), Linux with GNU
+gzip measured again. The full tier adds the 4 GiB memory rows on Linux.
 
     tools/gate --host linux|macos [--tier pr|full]
 """
@@ -26,9 +27,13 @@ def leaves(host, tier):
              ('vendor-den', PY + ['tools/check-vendor']),
              ('command-build', ['tools/build', '--all']),
              ('unit-native', PY + ['tools/check-test'])]
+    if host == 'macos':
+        steps += [('sweep-table', PY + ['tools/sweep', 'check', '--bin', 'target/release/huddle'])]
     if host == 'linux':
         steps += [('oracle-pin', PY + ['tools/fetch-oracle', '--verify']),
                   ('harness-self-test', PY + ['tools/oracle', '--self-test']),
+                  ('sweep-table', PY + ['tools/sweep', 'check', '--bin', 'target/release/huddle',
+                                        '--gnu', '.oracle/gzip/bin/gzip']),
                   ('command-oracle-native', PY + ['tools/oracle', '--bin', 'target/native/huddle']),
                   ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle']),
                   ('speed', PY + ['tools/speed', '--bin', 'target/release/huddle'])]
