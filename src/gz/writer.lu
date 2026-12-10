@@ -28,7 +28,7 @@ pub fn encode(
 ) -> flate.Deflated ! {io} {
     var xfl = 0
     if level == 1 { xfl = 4 }
-    if level == 9 { xfl = 2 }
+    if level == 9 { xfl = 0 }
     let flg = if origin.named then 8 else 0
     put_le(mut w, 0x00088b1f | flg << 24, 4)?
     put_le(mut w, origin.mtime, 4)?
