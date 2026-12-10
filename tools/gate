@@ -6,9 +6,11 @@ A leaf's own output is indented two spaces, except its `FAIL ` lines, which
 stay at column 0 so a record names every red row. Linux runs in the pinned
 oracle container and adds the leaves that need GNU gzip; macOS runs the rest.
 Both check the level table on the sweep's inputs (sweep-table), Linux with GNU
-gzip measured again. The full tier adds the 4 GiB memory rows on Linux.
+gzip measured again. The full tier adds the 4 GiB memory rows on Linux. The
+sweep tier, dispatched by hand, ends the Linux gate with a fresh level sweep
+(sweep-observe), whose choice is an observation and not a verdict.
 
-    tools/gate --host linux|macos [--tier pr|full]
+    tools/gate --host linux|macos [--tier pr|full|sweep]
 """
 import argparse
 import os
@@ -40,13 +42,16 @@ def leaves(host, tier):
         if tier == 'full':
             steps += [('memory-4g', PY + ['tools/memory', '--bin', 'target/release/huddle'])]
     steps += [('public-text', PY + ['tools/check-public'])]
+    if host == 'linux' and tier == 'sweep':
+        steps += [('sweep-observe', PY + ['tools/sweep', 'run', '--gnu', '.oracle/gzip/bin/gzip',
+                                          '--out', 'target/sweep/record.jsonl'])]
     return steps
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--host', choices=['linux', 'macos'], required=True)
-    parser.add_argument('--tier', choices=['pr', 'full'], default='pr')
+    parser.add_argument('--tier', choices=['pr', 'full', 'sweep'], default='pr')
     args = parser.parse_args()
     env = dict(os.environ, SHELL='/bin/sh', LC_ALL='C', WOLF_STD=str(ROOT / '.wolf-bin' / 'std'))
     steps = leaves(args.host, args.tier)
