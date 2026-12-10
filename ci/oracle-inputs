@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""ci/oracle-inputs: the .deb files the oracle image installs, by digest.
+"""oracle-inputs: the .deb files an oracle image installs, by digest.
 
-    ci/oracle-inputs fetch --lock ci/oracle-inputs.lock --set oracle --out ci/inputs
-                           [--librarian BASE] [--archive BASE] [--budget SECONDS]
+    oracle-inputs fetch --lock LOCK --set SET --out DIR
+                        [--librarian BASE] [--archive BASE] [--budget SECONDS]
 
-The lock holds `SET URI FILE SIZE TYPE:HEX` lines (the format of the tools
-another repository's card resolves with `apt-get install --print-uris`): the
-URI is the file in Ubuntu's snapshot archive, SIZE and the digest are the
-ones Ubuntu's signed Packages index gives for that version. For every file of
-SET this tries, in order, until one gives the locked size and digest:
+The lock holds `SET URI FILE SIZE TYPE:HEX` lines, the fields
+`apt-get install --print-uris` prints with the set's name first: the URI is
+the file in Ubuntu's snapshot archive, and SIZE and the digest are the ones
+Ubuntu's signed Packages index gives for that version. For every file of SET
+this tries, in order, until one gives the locked size and digest:
 
   cache      OUT/debs/<pool file> already there (the Actions cache restores it)
   librarian  Launchpad's librarian by the pool file's name (BASE, default
+             $ORACLE_INPUTS_LIBRARIAN or
              https://launchpad.net/ubuntu/+archive/primary/+files/), once
   snapshot   the lock's URI, three times with pauses of 10 and 20 s
   archive    the same pool path on the live archive (BASE, default
-             http://archive.ubuntu.com/ubuntu/), once; it holds current
-             versions only
+             $ORACLE_INPUTS_ARCHIVE or http://archive.ubuntu.com/ubuntu/),
+             once; it holds current versions only
 
 Each read waits at most ORACLE_INPUTS_READ_SECONDS (30), each file at most
-ORACLE_INPUTS_FILE_SECONDS (180), the whole set at most --budget (1800). A
+ORACLE_INPUTS_FILE_SECONDS (180), the whole set at most --budget
+($ORACLE_INPUTS_BUDGET or 1800). A
 remote source that fails two files in a row is skipped for the rest of the
 set. Bytes that are not the lock's are refused (`MISMATCH FILE from SOURCE`)
 and the next source is tried. A file no source gives ends the run with
@@ -176,9 +178,9 @@ def main():
     f.add_argument('--lock', required=True)
     f.add_argument('--set', required=True)
     f.add_argument('--out', required=True)
-    f.add_argument('--librarian', default=LIBRARIAN)
-    f.add_argument('--archive', default=ARCHIVE)
-    f.add_argument('--budget', type=float, default=1800)
+    f.add_argument('--librarian', default=os.environ.get('ORACLE_INPUTS_LIBRARIAN', LIBRARIAN))
+    f.add_argument('--archive', default=os.environ.get('ORACLE_INPUTS_ARCHIVE', ARCHIVE))
+    f.add_argument('--budget', type=float, default=float(os.environ.get('ORACLE_INPUTS_BUDGET', '1800')))
     a = p.parse_args()
     return fetch(a)
 
