@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Small explicit CI tiers, so no pull request passes on a planner alone.
 Every tier runs the Linux gate; the full tier adds macOS. A push to trunk,
-the nightly run and a labelled (full-matrix) pull request are full.
+the nightly run and a labelled (full-matrix) pull request are full. The sweep
+tier is only ever dispatched by hand: the Linux gate, then a fresh level sweep
+whose choice is printed as an observation.
 
 Adapted from wolffe-lang/hoard ci/tiers.py at 043449f2.
 """
@@ -21,21 +23,21 @@ def select(event, payload, ref, requested):
         return 'full'
     if event == 'schedule':
         return 'full'
-    if event == 'workflow_dispatch' and requested in ('pr', 'full'):
+    if event == 'workflow_dispatch' and requested in ('pr', 'full', 'sweep'):
         return requested
     raise ValueError('event or requested tier does not select a gate')
 
 
 def legs(tier):
-    if tier not in ('pr', 'full'):
+    if tier not in ('pr', 'full', 'sweep'):
         raise ValueError('no valid planned tier')
     return dict(tier=tier, linux='true', macos=str(tier == 'full').lower())
 
 
 def verdict(tier, jobs):
-    if tier not in ('pr', 'full'):
+    if tier not in ('pr', 'full', 'sweep'):
         raise ValueError('no valid planned tier')
-    required = {'linux'} if tier == 'pr' else {'linux', 'macos'}
+    required = {'linux', 'macos'} if tier == 'full' else {'linux'}
     for name in LEGS:
         expected = 'success' if name in required else 'skipped'
         if jobs.get(name, {}).get('result') != expected:
