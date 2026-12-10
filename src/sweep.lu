@@ -1,0 +1,31 @@
+//! member: false
+//! The level sweep's helper (tools/sweep run builds it; huddle does not use
+//! it): one search setting from the command line, every file named after it
+//! deflated with that setting into a counting sink, one SIZE line per file.
+//! Usage: sweep LAZY GOOD NICE CHAIN FAR BLOCK FILE...
+
+use std.env
+use std.fmt
+use std.fs
+use flate
+
+fn main() {
+    let args = env.args()
+    var v = List[int]()
+    for i in 0..6 { (mut v).push(fmt.parse_int(args[i]) else -1) }
+    let e = flate.Effort { lazy: v[0], good: v[1], nice: v[2], chain: v[3], far: v[4], block: v[5] }
+    for i in 6..args.len {
+        var f = fs.open(args[i]) else |_| {
+            print("FAIL open {args[i]}")
+            return
+        }
+        var input = flate.input_file(f, 65536)
+        var out = flate.bits_discard()
+        let _ = flate.deflate_with(mut input, mut out, e) else |_| {
+            print("FAIL io {args[i]}")
+            return
+        }
+        fs.close(take f) else |_| {}
+        print("SIZE {args[i]} {out.made}")
+    }
+}
