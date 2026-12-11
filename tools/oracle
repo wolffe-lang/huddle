@@ -29,12 +29,15 @@ import hashlib
 import json
 import os
 import pathlib
+import pty
 import random
+import select
 import shutil
 import stat
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -343,15 +346,73 @@ def run(case, side, bindir):
     # The program is found as a shell finds it, by its name through PATH, so
     # its argv[0] is that name: GNU gzip's option errors print argv[0] as given.
     try:
-        done = subprocess.run(case.argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env, timeout=case.timeout)
-        status, out, err = done.returncode, done.stdout, done.stderr
+        if case.tty:
+            status, out, err = on_terminal(case, work, env)
+        else:
+            done = subprocess.run(case.argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env=env, timeout=case.timeout)
+            status, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as expired:
         status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
     except OSError as error:
         status, out, err = 'cannot run: %s' % error.strerror, b'', b''
     return {'status': status, 'stdout': out, 'stderr': err,
             'tree': tree(work, case.compressed, {path for path, _ in case.links})}
+
+
+def on_terminal(case, work, env):
+    """Run a case with a pty as its standard input, output or both. What it
+    writes to the terminal is its standard output when that is the pty; the
+    case's typed bytes go to the terminal at once, its answer once the
+    program has written to standard error."""
+    master, slave = pty.openpty()
+    tty_in, tty_out = case.tty in ('in', 'both'), case.tty in ('out', 'both')
+    child = subprocess.Popen(case.argv, cwd=work, env=env, stdin=slave if tty_in else subprocess.PIPE,
+                             stdout=slave if tty_out else subprocess.PIPE, stderr=subprocess.PIPE)
+    os.close(slave)
+    if not tty_in:
+        child.stdin.write(case.stdin)
+        child.stdin.close()
+    if case.typed:
+        os.write(master, case.typed)
+    readers = {master: bytearray(), child.stderr.fileno(): bytearray()}
+    if not tty_out:
+        readers[child.stdout.fileno()] = bytearray()
+    answered = case.answer is None
+    deadline = time.monotonic() + case.timeout
+    open_fds = set(readers)
+    while open_fds:
+        if time.monotonic() > deadline:
+            child.kill()
+            child.wait()
+            os.close(master)
+            raise subprocess.TimeoutExpired(case.argv, case.timeout, bytes(readers[master]),
+                                            bytes(readers[child.stderr.fileno()]))
+        exited = child.poll() is not None
+        ready, _, _ = select.select(list(open_fds), [], [], 0.05)
+        for fd in ready:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b''
+            if chunk:
+                readers[fd] += chunk
+            else:
+                open_fds.discard(fd)
+        if not answered and readers[child.stderr.fileno()]:
+            os.write(master, case.answer)
+            answered = True
+        if exited and not ready:
+            # The program is gone and nothing more came: the terminal holds no more.
+            open_fds.discard(master)
+    status = child.wait()
+    os.close(master)
+    out = bytes(readers[master]) if tty_out else bytes(readers[child.stdout.fileno()])
+    err = bytes(readers[child.stderr.fileno()])
+    for stream in (child.stdout, child.stderr):
+        if stream:
+            stream.close()
+    return status, out, err
 
 
 def members(data):
