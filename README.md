@@ -119,7 +119,13 @@ record's. CPU time is the host's own, so that difference is an observation,
 never a verdict.
 `tools/oracle --only NAME` (or `--prefix TEXT`) runs one comparison case (or
 those whose names start so); compressed output is compared by rule, as
-described above, and the size rows print each level's totals. `tools/probe` records GNU
+described above, and the size rows print each level's totals. Each program
+is run by its name through PATH, as a shell runs it, so messages that print
+the name as typed compare equal; `tools/oracle --self-test` (the gate's
+`harness-self-test` leaf) runs GNU gzip against itself under a second set
+of names, and against a gzip skewed on purpose so that each of the harness's
+checks (variables, terminals, access times, links, stated results) is seen
+to catch a difference. `tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
 CI builds that image with no network: every package it installs is a file of

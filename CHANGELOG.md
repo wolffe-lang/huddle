@@ -2,6 +2,13 @@
 
 ## Unreleased — 0.1.0
 
+- The comparison harness runs each program by its name through PATH, as a
+  shell does, and its cases may set variables, link a program into their
+  directory, run on a terminal and answer its prompt, compare access times
+  and owners, compare help and version text only for being there, and hold
+  huddle to a stated result where GNU gzip cannot decide. Its self-test
+  checks each of these against a deliberately skewed gzip.
+
 - The level sweep in the repository: `tools/sweep` rebuilds its inputs from
   pinned bytes, checks the committed levels against its record in every
   gate (`sweep-table`), and repeats the sweep in a tier dispatched by hand.
