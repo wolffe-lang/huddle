@@ -237,15 +237,15 @@ def tree(directory, keep_gz=False):
 
 
 def programs(label, binary):
-    """A directory holding gzip, gunzip and zcat for one side."""
-    if binary is None:
-        return GNU_BIN
+    """A directory holding gzip, gunzip and zcat for one side, each a link:
+    to GNU gzip's own programs (its gzip, and its gunzip and zcat scripts)
+    when binary is None, else to binary under every name."""
     names = WORK / 'names' / label
     if names.exists():
         shutil.rmtree(names)
     names.mkdir(parents=True)
     for name in NAMES:
-        (names / name).symlink_to(binary.resolve())
+        (names / name).symlink_to(GNU_BIN / name if binary is None else binary.resolve())
     return names
 
 
@@ -418,6 +418,9 @@ def self_test_cases():
     return [Case('self-compress-in-place', ['gzip', 'a.txt'], one_file),
             Case('self-compress-stdout', ['gzip', '-c', 'a.txt'], one_file),
             Case('self-missing-operand', ['gzip', 'nofile'], one_file),
+            Case('self-invalid-option', ['gzip', '-x'], one_file),
+            Case('self-ambiguous-option', ['gzip', '--s', 'a.txt'], one_file),
+            Case('self-gunzip-invalid-option', ['gunzip', '-x'], one_file),
             Case('self-zcat-stdin', ['zcat'], None, stdin=subprocess.run(
                 [str(GNU_BIN / 'gzip'), '-c'], input=text, stdout=subprocess.PIPE, check=True).stdout),
             Case('self-rule-in-place', ['gzip', 'a.txt'], one_file, compressed=True, level=6)]
@@ -442,7 +445,7 @@ def main():
         return 0
     if args.self_test:
         cases = self_test_cases()
-        failed = compare(cases, GNU_BIN, GNU_BIN, 'gnu2')
+        failed = compare(cases, GNU_BIN, programs('gnu2', None), 'gnu2')
         if failed:
             print('FAIL harness-self-test %d of %d cases' % (failed, len(cases)))
             return 1
