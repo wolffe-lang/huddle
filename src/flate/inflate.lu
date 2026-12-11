@@ -107,8 +107,9 @@ fn dynamic(mut r: Input) -> (Tree, Tree) ! InflateErrors {
         var value = s
         var count = 1
         if s == 16 {
-            if lengths.len == 0 { return invalid }
-            value = lengths[lengths.len - 1]
+            // A repeat with nothing before it repeats a zero length, as GNU
+            // gzip reads it.
+            value = if lengths.len == 0 then 0 else lengths[lengths.len - 1]
             count = read_bits(mut r, 2)? + 3
         } else if s == 17 {
             value = 0
@@ -174,9 +175,30 @@ fn distance_base(code: int) -> int {
     (2 + code % 2) * (1 << distance_extra(code)) + 1
 }
 
+// The longest code in a tree, 0 for none.
+fn longest_code(t: Tree) -> int {
+    var n = 0
+    for i in 0..t.counts.len {
+        if t.counts[i] > 0 { n = i }
+    }
+    n
+}
+
+fn smaller(a: int, b: int) -> int {
+    if a < b then a else b
+}
+
+// With lookahead (a gzip member's reader asks for it), a symbol is decoded
+// only while the input holds the bits GNU gzip looks at before decoding one:
+// 7 in a fixed block, else the longest code up to 9, and for a distance 5,
+// else the longest up to 6. A stream cut short then makes exactly the bytes
+// GNU gzip's does before its unexpected end.
 fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> () ! InflateErrors {
     let bases = length_base()
+    let look = if fixed then 7 else smaller(9, longest_code(lt))
+    let dlook = if fixed then 5 else smaller(6, longest_code(dt))
     loop {
+        if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
         let s = if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?
         if s < 256 {
             put(mut o, s as byte)?
@@ -186,6 +208,7 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
             if s > 285 { return invalid }
             let li = s - 257
             let length = bases[li] + read_bits(mut r, length_extra(li))?
+            if r.lookahead && !input_has_bits(mut r, dlook)? { return truncated }
             let dc = if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?
             if dc > 29 { return invalid }
             let distance = distance_base(dc) + read_bits(mut r, distance_extra(dc))?
