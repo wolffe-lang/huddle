@@ -1584,11 +1584,124 @@ def test_cases():
     return out
 
 
+ODD_NAMES = [('space', 'a b'), ('quote', "it's"), ('newline', 'x\ny'), ('tab', 'tab\tz'), ('utf8', 'caf\u00e9'),
+             ('dollar', '$d'), ('dquote', 'q"d')]
+
+
+def quoted_cases():
+    """bad-name-*, verbose-name-*, test-name-*, list-name-*: names as the
+    lines of 2.7 to 2.9 write them, quoted as GNU gzip quotes every name in a
+    message (a shell's quoting, $'...' for bytes that are not printable), and
+    -lN's stored name: its last part, then quoted."""
+    a = gnu_n(TEXT)
+    out = []
+    for label, stem in ODD_NAMES:
+        gz = stem + '.gz'
+        extra = framed(SMALL, flags=4, extra=b'AB\x02\x00hi')
+        crc = a[:-8] + bytes([a[-8] ^ 1]) + a[-7:]
+        files = fixtures((gz, a), (stem + '-cut.gz', a[:40]), (stem + '-tail.gz', a + b'xyz'), (stem + '-x.gz', extra),
+                         (stem + '-bad.gz', crc))
+        for form, argv in [('cut', ['gzip', '-t', stem + '-cut.gz']), ('tail', ['gzip', '-t', stem + '-tail.gz']),
+                           ('crc', ['gzip', '-dc', stem + '-bad.gz'])]:
+            out.append(Case('bad-name-%s-%s' % (label, form), argv, files))
+        for form, argv in [('d', ['gzip', '-dv', gz]), ('dk', ['gzip', '-dvk', gz]), ('dc', ['gzip', '-dvc', gz]),
+                           ('extra', ['gzip', '-dv', stem + '-x.gz'])]:
+            out.append(Case('verbose-name-%s-%s' % (label, form), argv, files))
+        for form, argv in [('c', ['gzip', '-v', stem]), ('ck', ['gzip', '-vk', stem])]:
+            case = Case('verbose-name-%s-%s' % (label, form), argv, fixture(stem, TEXT), compressed=True)
+            case.ratio = True
+            out.append(case)
+        out.append(Case('test-name-%s-v' % label, ['gzip', '-tv', gz], files))
+        for form, argv in [('l', ['gzip', '-l', gz]), ('lv', ['gzip', '-lv', gz]), ('two', ['gzip', '-l', gz, gz])]:
+            out.append(Case('list-name-%s-%s' % (label, form), argv, files))
+    # -lN: the stored name's last part (after any leading slashes, and after
+    # the last run of slashes with something after it), then quoted.
+    for label, stored in [('dir', b'dir/inner.txt'), ('trailing', b'a/b/'), ('double', b'a//'), ('root', b'/'),
+                          ('lead', b'//x'), ('one-slash', b'a/'), ('empty', b''), ('space', b'd/a b'),
+                          ('latin1', b'caf\xe9'), ('newline', b'dir/x\ny'), ('quote', b"it's")]:
+        named = framed(SMALL, flags=8, name=stored, mtime=T0)
+        for opt in ('-lN', '-lvN'):
+            out.append(Case('list-name-N-%s%s' % (label, '-v' if 'v' in opt else ''), ['gzip', opt, 'x.gz'],
+                            fixture('x.gz', named)))
+    return out
+
+
+def walk_cases():
+    """list-r-*, test-r-*, verbose-r-*, bad-r-*: listing, testing and -v
+    under -r, where a file without a known suffix is skipped (a warning only
+    with -v), as is a file to compress that has one (a note only with -v), a
+    directory without -r is ignored, the totals count operands, and an error
+    that ends the run ends the walk too. Each walked directory
+    holds one file, so no row depends on the order a host lists entries."""
+    a = gnu_n(TEXT)
+    b = gnu_n(SMALL, 9)
+    one = make(file('dir/one.gz', a), file('top.gz', b))
+    plain = make(file('dir/plain.txt', SMALL), file('plain.txt', SMALL), file('top.gz', b))
+    out = []
+    for label, argv, setup in [
+            ('list-r-dir-file', ['gzip', '-lr', 'dir', 'top.gz'], one),
+            ('list-r-dir', ['gzip', '-lr', 'dir'], one),
+            ('list-rv-dir', ['gzip', '-lvr', 'dir'], one),
+            ('list-dir-file', ['gzip', '-l', 'dir', 'top.gz'], one),
+            ('list-dir-dir', ['gzip', '-l', 'dir', 'dir'], one),
+            ('list-r-plain', ['gzip', '-lr', 'dir'], plain),
+            ('list-rv-plain', ['gzip', '-lvr', 'dir', 'top.gz'], plain),
+            ('list-r-top-plain', ['gzip', '-lr', 'plain.txt', 'top.gz'], plain),
+            ('list-rv-top-plain', ['gzip', '-lvr', 'plain.txt'], plain),
+            ('list-r-fail', ['gzip', '-lr', 'top.gz', 'dir'],
+             make(file('top.gz', b), file('dir/bad.gz', a[:-4] + bytes([(a[-4] + 1) & 255]) + a[-3:]))),
+            ('test-r-dir', ['gzip', '-tvr', 'dir', 'top.gz'], one),
+            ('test-r-plain', ['gzip', '-tr', 'dir'], plain),
+            ('test-rv-plain', ['gzip', '-tvr', 'dir'], plain),
+            ('test-rvq-plain', ['gzip', '-tvqr', 'dir'], plain),
+            ('test-r-top-plain', ['gzip', '-tr', 'plain.txt'], plain),
+            ('test-rv-top-plain', ['gzip', '-tvr', 'plain.txt'], plain),
+            ('verbose-r-d', ['gzip', '-dvr', 'dir'], one),
+            ('verbose-r-dk', ['gzip', '-dvkr', 'dir'], one),
+            ('verbose-r-d-plain', ['gzip', '-dvr', 'dir'], plain),
+            ('verbose-r-d-top-plain', ['gzip', '-dvr', 'plain.txt'], plain),
+            ('verbose-r-c-suffix', ['gzip', '-vr', 'dir'], one),
+            ('verbose-r-c-suffix-top', ['gzip', '-vr', 'top.gz'], one),
+            ('verbose-r-c-suffix-quiet', ['gzip', '-vqr', 'dir'], one),
+            ('verbose-r-c-suffix-qv', ['gzip', '-qvr', 'dir'], one),
+            ('bad-r-cut-d', ['gzip', '-dr', 'dir', 'top.gz'], make(file('dir/cut.gz', a[:40]), file('top.gz', b))),
+            ('bad-r-cut-t', ['gzip', '-tvr', 'dir', 'top.gz'], make(file('dir/cut.gz', a[:40]), file('top.gz', b))),
+            ('bad-r-cut-l', ['gzip', '-lr', 'dir', 'top.gz'], make(file('dir/cut.gz', b''), file('top.gz', b))),
+            ('bad-r-format-t', ['gzip', '-tvr', 'dir', 'top.gz'],
+             make(file('dir/bad.gz', header() + b'\xff' + b'\0' * 30), file('top.gz', b))),
+            ('bad-r-crc-dc', ['gzip', '-dcr', 'dir', 'top.gz'],
+             make(file('dir/bad.gz', a[:-8] + bytes([a[-8] ^ 1]) + a[-7:]), file('top.gz', b))),
+            ('bad-r-crc-t', ['gzip', '-tvr', 'dir', 'top.gz'],
+             make(file('dir/bad.gz', a[:-8] + bytes([a[-8] ^ 1]) + a[-7:]), file('top.gz', b)))]:
+        out.append(Case(label, argv, setup))
+    return out
+
+
+def zip_cases():
+    """bad-zip-*: input that starts as a zip's does (PK) but is not one: GNU
+    gzip calls it not a valid zip file, an error that does not end the run,
+    even under -f (a zip itself is refused by name, notyet-zip*)."""
+    ok = gnu_n(SMALL)
+    out = []
+    for label, data in [('pk', b'PKxy, not a zip\n'), ('pk3', b'PK\x03'), ('pk2', b'PK')]:
+        out += modes('bad-zip-' + label, data, ['dc', 'dcf', 't', 'tv', 'l', 'lv', 'stdin', 'zcat', 'inplace'])
+        out += [Case('bad-zip-%s-stdin-f' % label, ['gzip', '-dcf'], None, stdin=data),
+                Case('bad-zip-%s-tf' % label, ['gzip', '-tf', 'x.gz'], fixture('x.gz', data)),
+                Case('bad-zip-%s-lf' % label, ['gzip', '-lf', 'x.gz'], fixture('x.gz', data)),
+                Case('bad-zip-%s-inplace-f' % label, ['gunzip', '-f', 'x.gz'], fixture('x.gz', data))]
+    files = fixtures(('pk.gz', b'PKxy'), ('ok.gz', ok))
+    for label, args in [('then-t', ['-tv', 'pk.gz', 'ok.gz']), ('then-dc', ['-dc', 'pk.gz', 'ok.gz']),
+                        ('then-l', ['-l', 'pk.gz', 'ok.gz']), ('then-d', ['-dv', 'pk.gz', 'ok.gz'])]:
+        out.append(Case('bad-zip-' + label, ['gzip'] + args, files))
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
             tty_cases() + status_cases() + notyet_cases() + blocked_cases() + member_cases() + damage_cases() +
-            listing_cases() + verbose_cases() + test_cases())
+            listing_cases() + verbose_cases() + test_cases() + quoted_cases() + walk_cases() +
+            zip_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
