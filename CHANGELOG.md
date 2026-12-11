@@ -2,6 +2,11 @@
 
 ## Unreleased — 0.1.0
 
+- The comparison harness can interrupt a run through its terminal or with
+  one signal to its process once an output file has grown, and close a
+  run's output pipe after a few bytes; its self-test sees a gzip that
+  ignores those signals differ.
+
 - The comparison harness runs each program by its name through PATH, as a
   shell does, and its cases may set variables, link a program into their
   directory, run on a terminal and answer its prompt, compare access times
