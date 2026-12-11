@@ -97,17 +97,22 @@ and the exit status.
    Every diagnostic, including `Try 'gzip --help'`, is GNU gzip's.
 3. **`gzip -l` with trailing bytes.** GNU gzip 1.15 lists nothing and exits 0
    when a member is followed by zero bytes, and prints only the "trailing
-   garbage ignored" warning (status 2) when it is followed by other bytes.
-   huddle prints the listing line in both cases, with the warning and status
-   2 in the second.
-4. **A damaged later member in place.** When decompressing a file in place
-   whose second or later member names an unknown compression method, GNU
-   gzip writes the output, removes the compressed file and exits 1. huddle
-   removes the partial output and keeps the compressed file, as GNU gzip
-   does for every other damaged member, and exits 1.
+   garbage ignored" warning (status 2) when it is followed by other bytes;
+   among several files it prints a totals line where that file's row would
+   be. huddle prints the file's row in both cases (every byte counted as
+   compressed, as `gzip -v` counts them when decompressing such a file),
+   with the warning and status 2 in the second, and the totals include it.
+4. **A refused later header in place.** When decompressing a file in place
+   whose second or later member's header is refused (an unknown compression
+   method, the encrypted flag, a reserved flag, or a header checksum that
+   does not match its header), GNU gzip keeps the output, removes the
+   compressed file and exits 1. huddle keeps the compressed file and
+   removes the partial output, as GNU gzip does for every other damaged
+   member, and exits 1: an input is never removed unless it was decoded
+   whole.
 
-The rows that hold items 3 and 4 arrive with the listing and the in-place
-decompression.
+The `list-diverge-*` and `mem-diverge-*` rows hold items 3 and 4 to these
+results.
 
 Not yet supported, each refused by name with status 1, the input kept:
 
