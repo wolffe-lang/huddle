@@ -1,0 +1,20 @@
+// The other formats GNU gzip 1.15 reads, which huddle does not yet, named
+// by their magic numbers so that huddle can refuse them by name:
+// compress's LZW (1f 9d), pack (1f 1e), LZH (1f a0) and a zip's first
+// local header (P K 03 04).
+
+use flate
+
+/// The name of the format whose first two bytes are id1 and id2, or "";
+/// for a zip, two more bytes are read from r.
+pub fn other_format(mut r: flate.Input, id1: int, id2: int) -> str {
+    if id1 == 31 && id2 == 157 { return "compress (LZW)" }
+    if id1 == 31 && id2 == 30 { return "pack" }
+    if id1 == 31 && id2 == 160 { return "LZH" }
+    if id1 == 80 && id2 == 75 {
+        let a = flate.read_byte(mut r) else |_| { return "" }
+        let b = flate.read_byte(mut r) else |_| { return "" }
+        if a == 3 && b == 4 { return "zip" }
+    }
+    ""
+}

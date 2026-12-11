@@ -223,7 +223,7 @@ fn admit(prog: str, o: cli.Options, path: str, info: fs.Info, to_file: bool) -> 
 // The input, opened as GNU gzip opens it: without waiting for a fifo's
 // writer, and refusing a final symbolic link (the host's own error) unless
 // the output is standard output or -f is given.
-fn open_input(o: cli.Options, path: str, follow: bool) -> fs.File ! {refused} {
+fn open_input(path: str, follow: bool) -> fs.File ! {refused} {
     var how = 5
     if !follow { how = 5 + fs.NOFOLLOW }
     var f = fs.open_mode(path, how) else |_| { return refused }
@@ -266,7 +266,15 @@ fn walk(prog: str, o: cli.Options, dir: str, compress: bool, mut read_one: bool)
             text = false
             ""
         }
-        if !text { continue }
+        if !text {
+            var whole = "{dir}{joint}".bytes()
+            for v in e.name { (mut whole).push(v) }
+            eprint(
+                "{prog}: {cli.quote(whole)}: file names that are not UTF-8 are not supported yet",
+            )
+            status = combine(status, 1)
+            continue
+        }
         let child = "{dir}{joint}{name}"
         var s = 0
         if compress {
@@ -283,7 +291,7 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool) ->
     var path = given
     if !present(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
     let to_file = !o.stdout && !o.test
-    var f = open_input(o, path, !to_file || o.force) else |_| { return open_error(prog, path) }
+    var f = open_input(path, !to_file || o.force) else |_| { return open_error(prog, path) }
     let info = fs.fstat_record(mut f) else |_| {
         let failed = open_error(prog, path)
         fs.close(take f) else |_| {}
@@ -324,7 +332,17 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool) ->
                 text = false
                 ""
             }
-            if text { out = "{dir_part(path)}{base}" }
+            if !text {
+                // A name huddle cannot open until std.fs takes byte paths.
+                var whole = dir_part(path).bytes()
+                for v in last_component(st.name) { (mut whole).push(v) }
+                eprint(
+                    "{prog}: {cli.quote(whole)}: file names that are not UTF-8 are not supported yet",
+                )
+                fs.close(take f) else |_| {}
+                return 1
+            }
+            out = "{dir_part(path)}{base}"
         }
         if st.found && want_time && st.mtime != 0 { restore = st.mtime }
     }
@@ -444,7 +462,7 @@ fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
 }
 
 fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> int {
-    var f = open_input(o, path, o.stdout || o.force) else |_| { return open_error(prog, path) }
+    var f = open_input(path, o.stdout || o.force) else |_| { return open_error(prog, path) }
     let info = fs.fstat_record(mut f) else |_| {
         let failed = open_error(prog, path)
         fs.close(take f) else |_| {}

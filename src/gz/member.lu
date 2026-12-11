@@ -96,6 +96,11 @@ pub fn decode(mut r: flate.Input, out: fs.File, write: bool, name: str, verbose:
         }
         if id1 != 31 || id2 != 139 {
             if first {
+                let other = other_format(mut r, id1, id2)
+                if other != "" {
+                    note(mut rep, 1, true, "{name}: {other} data -- not supported yet")
+                    return rep
+                }
                 note(mut rep, 1, true, "{name}: not in gzip format")
             } else {
                 note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
