@@ -10,6 +10,7 @@ use std.fmt
 use std.fs
 use std.io
 use std.process
+use std.signal
 use std.time
 use cli
 use flate
@@ -89,6 +90,31 @@ struct Run {
     comp: int,
     made: int,
     overhead: int,
+}
+
+// While an output file is written, an interrupt, a termination or a
+// hang-up is heard rather than ending the program at once, so the partial
+// output can be removed first, as GNU gzip removes it; the set, or 0 when
+// it cannot be listened for.
+fn listen_while_writing() -> int {
+    let set = signal.interrupt() | signal.terminate() | signal.reload()
+    signal.listen(set) else |_| { return 0 }
+    set
+}
+
+// After writing out: a signal heard while writing (or since) removes the
+// output and ends the program by that signal; else the signals go back to
+// what they do by default.
+fn end_if_signalled(input: flate.Input, out: str) {
+    if input.watch == 0 { return }
+    var m = input.caught
+    if m == 0 { m = signal.poll(input.watch) else |_| { 0 } }
+    if m != 0 {
+        fs.remove(out) else |_| {}
+        process.exit_signal(m) else |_| {}
+        process.exit(1)
+    }
+    signal.reset(input.watch) else |_| {}
 }
 
 // -f copies what is not a member through, to standard output or a test.
@@ -431,11 +457,13 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
         return failed
     }
     var input = flate.input_file(f, 65536)
+    input.watch = listen_while_writing()
     let marker = if o.verbose then "{shown(path)}:\t" else ""
     let rep = gz.decode(mut input, w, true, shown(path), o.verbose, gz.NO_PASS, marker)
     fs.close(take f) else |_| {}
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
+    end_if_signalled(input, out)
     show(prog, rep, o.quiet)
     run.stop = rep.fatal
     if rep.status == 1 {
@@ -631,6 +659,7 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut r
         return failed
     }
     var input = flate.input_file(f, 65536)
+    input.watch = listen_while_writing()
     var packed = flate.bits_file(w)
     var failed = false
     let made = gz.encode(mut input, mut packed, origin, o.level) else |_| {
@@ -640,6 +669,7 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut r
     fs.close(take f) else |_| {}
     if !sync_file(o, mut w) { failed = true }
     fs.close(take w) else |_| { failed = true }
+    end_if_signalled(input, out)
     if failed {
         eprint("{prog}: {path}: read or write error")
         fs.remove(out) else |_| {}
