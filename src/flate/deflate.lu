@@ -156,7 +156,10 @@ pub fn effort(level: int) -> Effort {
     if level == 7 {
         return Effort { lazy: 258, good: 259, nice: 258, chain: 32, far: 8192, block: 8192 }
     }
-    Effort { lazy: 258, good: 8, nice: 128, chain: 128, far: 8192, block: 8192 }
+    if level == 8 {
+        return Effort { lazy: 258, good: 8, nice: 128, chain: 128, far: 8192, block: 8192 }
+    }
+    Effort { lazy: 258, good: 259, nice: 32, chain: 128, far: 8192, block: 8192 }
 }
 
 // Canonical codes (RFC 1951 §3.2.2), each kept bit-reversed so that it is
