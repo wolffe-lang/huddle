@@ -22,16 +22,25 @@ pub struct Note {
 /// the messages in order, the bytes made, and whether the error ends the
 /// whole run (GNU gzip stops at an unexpected end of input or a format
 /// violation, leaving the operands after it alone). For the ratio: the
-/// bytes read, whether the input was exactly one member and nothing after
-/// it, and that member's header and trailer bytes.
+/// bytes read, whether anything was read past the first member, and that
+/// member's header and trailer bytes. For a listing: the last member's
+/// CRC-32, the last header time that is not 0, the first member's stored
+/// name (its bytes, whole), how many headers were taken, and whether the input
+/// failed after its first header was taken (a check, or a later header).
 pub struct Report {
     status: int,
     notes: List[Note],
     made: int,
     fatal: bool,
     consumed: int,
-    single: bool,
+    beyond: bool,
     overhead: int,
+    crc: int,
+    mtime: int,
+    named: bool,
+    fname: List[byte],
+    headers: int,
+    late: bool,
 }
 
 fn note(mut rep: Report, status: int, newline: bool, text: str) {
@@ -54,9 +63,9 @@ pub fn ratio(made: int, compressed: int) -> str {
 }
 
 /// The bytes the ratio counts as compressed: every byte read, less the
-/// header and trailer when the input was one member and nothing else.
+/// first header and its trailer when nothing was read past that member.
 pub fn compressed_bytes(rep: Report) -> int {
-    if rep.single then rep.consumed - rep.overhead else rep.consumed
+    if rep.beyond then rep.consumed else rep.consumed - rep.overhead
 }
 
 fn hex2(v: int) -> str {
@@ -166,8 +175,14 @@ pub fn decode(
         made: 0,
         fatal: false,
         consumed: 0,
-        single: false,
+        beyond: false,
         overhead: 0,
+        crc: 0,
+        mtime: 0,
+        named: false,
+        fname: List[byte](),
+        headers: 0,
+        late: false,
     }
     read_members(mut r, out, write, name, verbose, pass, marker, mut rep)
     rep.consumed = flate.input_consumed(r)
@@ -199,9 +214,9 @@ fn read_members(
             } else if first {
                 ended(mut rep, name)
             }
-            rep.single = count == 1
             return
         }
+        if !first { rep.beyond = true }
         let id1 = flate.read_byte(mut r) else |_| { 0 }
         let more2 = flate.input_more(mut r) else |_| { false }
         if !more2 {
@@ -267,10 +282,17 @@ fn read_members(
         }
         if header.text != "" {
             note(mut rep, header.status, false, header.text)
-            if header.status == 1 { return }
+            if header.status == 1 {
+                rep.late = !first
+                return
+            }
         }
+        rep.headers += 1
+        if header.mtime != 0 { rep.mtime = header.mtime }
         if first {
             rep.overhead = flate.input_consumed(r) - start + 8
+            rep.named = header.named
+            rep.fname = copy header.name
             mark(mut rep, marker)
         }
         var o = if write then flate.output_file(out) else flate.output_discard()
@@ -282,10 +304,18 @@ fn read_members(
     }
 }
 
-// The header after ID1 and ID2; text names a refusal (status 1) or a note.
+// The header after ID1 and ID2; text names a refusal (status 1) or a note;
+// its time, and its stored name when it has one.
 struct Header {
     status: int,
     text: str,
+    mtime: int,
+    named: bool,
+    name: List[byte],
+}
+
+fn refused(text: str) -> Header {
+    Header { status: 1, text: copy text, mtime: 0, named: false, name: List[byte]() }
 }
 
 // Under -v an extra field is noted before it is skipped, so the note
@@ -298,20 +328,25 @@ fn read_header(
     mut rep: Report,
 ) -> Header ! flate.ReadErrors {
     let cm = header_byte(mut r, mut crc)?
-    if cm != 8 { return Header { status: 1, text: "{name}: unknown method {cm} -- not supported" } }
+    if cm != 8 { return refused("{name}: unknown method {cm} -- not supported") }
     let flg = header_byte(mut r, mut crc)?
-    if flg & 32 != 0 { return Header { status: 1, text: "{name} is encrypted -- not supported" } }
-    if flg & 192 != 0 {
-        return Header { status: 1, text: "{name} has flags 0x{hex2(flg)} -- not supported" }
-    }
-    for _ in 0..6 { let _ = header_byte(mut r, mut crc)? }
+    if flg & 32 != 0 { return refused("{name} is encrypted -- not supported") }
+    if flg & 192 != 0 { return refused("{name} has flags 0x{hex2(flg)} -- not supported") }
+    var mtime = 0
+    for i in 0..4 { mtime = mtime | header_byte(mut r, mut crc)? << 8 * i }
+    for _ in 0..2 { let _ = header_byte(mut r, mut crc)? }
     if flg & 4 != 0 {
         let n = header_byte(mut r, mut crc)? | header_byte(mut r, mut crc)? << 8
         if verbose { note(mut rep, 0, false, "{name}: extra field of {n} bytes ignored") }
         for _ in 0..n { let _ = header_byte(mut r, mut crc)? }
     }
+    var stored_name = List[byte]()
     if flg & 8 != 0 {
-        while header_byte(mut r, mut crc)? != 0 {}
+        loop {
+            let v = header_byte(mut r, mut crc)?
+            if v == 0 { break }
+            (mut stored_name).push(v as byte)
+        }
     }
     if flg & 16 != 0 {
         while header_byte(mut r, mut crc)? != 0 {}
@@ -320,13 +355,12 @@ fn read_header(
         let computed = flate.crc32_value(crc) & 65535
         let stored = read_le(mut r, 2)?
         if stored != computed {
-            return Header {
-                status: 1,
-                text: "{name}: header checksum 0x{hex4(stored)} != computed checksum 0x{hex4(computed)}",
-            }
+            return refused(
+                "{name}: header checksum 0x{hex4(stored)} != computed checksum 0x{hex4(computed)}",
+            )
         }
     }
-    Header { status: 0, text: "" }
+    Header { status: 0, text: "", mtime: mtime, named: flg & 8 != 0, name: stored_name }
 }
 
 // One member's deflate stream and trailer; false when reading must stop. A
@@ -374,6 +408,10 @@ fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str, wri
         note(mut rep, 1, true, "{name}: invalid compressed data--length error")
         ok = false
     }
-    if !ok { rep.fatal = write }
+    if !ok {
+        rep.fatal = write
+        rep.late = true
+    }
+    rep.crc = stored_crc
     ok
 }
