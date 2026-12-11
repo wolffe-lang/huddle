@@ -53,6 +53,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 GNU_BIN = ROOT / '.oracle' / 'gzip' / 'bin'
 WORK = ROOT / 'target' / 'oracle'
 NAMES = ('gzip', 'gunzip', 'zcat')
+# Other names a case may run gzip by: GNU gzip's own program on one side,
+# huddle on the other.
+OTHER_NAMES = ('mygz', 'gzip.exe', 'x.exe.exe', '.exe')
 T0 = 1700000000
 
 
@@ -276,8 +279,254 @@ def size_cases():
     return out
 
 
+OPT_TEXT = b''.join(b'line %d of the option rows\n' % i for i in range(300))
+
+
+def option_cases():
+    """opt-*: GNU gzip 1.15's options as its getopt_long takes them: every
+    long name and its abbreviations, ambiguity in the table's order,
+    arguments inline and separate, permutation, POSIXLY_CORRECT and --,
+    help and version at once in argument order, the hidden options, levels."""
+    member = gnu_member(OPT_TEXT, 6, 'a.txt')
+    files = fixtures(('a.txt', OPT_TEXT), ('x.gz', member))
+    exists = fixtures(('a.txt', OPT_TEXT), ('x.gz', member), ('a.txt.gz', b'old'))
+    out = []
+
+    def row(name, argv, setup=files, **kw):
+        out.append(Case('opt-' + name, ['gzip'] + argv, setup, **kw))
+
+    def packed(name, argv, setup=files, **kw):
+        row(name, argv, setup, compressed=True, **kw)
+
+    def own(name, argv, **kw):
+        row(name, argv, own_text=True, **kw)
+
+    # Every long name, spelled out.
+    packed('long-ascii', ['--ascii', '-c', 'a.txt'])
+    packed('long-to-stdout', ['--to-stdout', 'a.txt'])
+    packed('long-stdout', ['--stdout', 'a.txt'])
+    row('long-decompress', ['--decompress', 'x.gz'])
+    row('long-uncompress', ['--uncompress', '-c', 'x.gz'])
+    packed('long-force', ['--force', 'a.txt'], exists)
+    own('long-help', ['--help'])
+    packed('long-keep', ['--keep', 'a.txt'])
+    own('long-license', ['--license'])
+    packed('long-no-name', ['--no-name', '-c', 'a.txt'])
+    packed('long-name', ['--name', '-c', 'a.txt'])
+    row('long-presume-input-tty', ['---presume-input-tty'])
+    row('long-quiet', ['--quiet', 'x.gz'])
+    row('long-silent', ['--silent', 'x.gz'])
+    packed('long-synchronous', ['--synchronous', 'a.txt'])
+    packed('long-recursive', ['--recursive', 'a.txt'])
+    packed('long-suffix', ['--suffix', '.zz', 'a.txt'])
+    packed('long-suffix-equals', ['--suffix=.zz', 'a.txt'])
+    row('long-test', ['--test', 'x.gz'])
+    row('long-verbose', ['--verbose', 'x.gz'])
+    own('long-version', ['--version'])
+    packed('long-fast', ['--fast', '-c', 'a.txt'])
+    packed('long-best', ['--best', '-c', 'a.txt'])
+    row('long-lzw', ['--lzw', 'a.txt'])
+    packed('long-bits', ['--bits', '12', '-c', 'a.txt'])
+    packed('long-bits-equals', ['--bits=12', '-c', 'a.txt'])
+    # Unique abbreviations.
+    packed('abbrev-as', ['--as', '-c', 'a.txt'])
+    packed('abbrev-to', ['--to', 'a.txt'])
+    packed('abbrev-std', ['--std', 'a.txt'])
+    row('abbrev-dec', ['--dec', 'x.gz'])
+    row('abbrev-un', ['--un', '-c', 'x.gz'])
+    packed('abbrev-fo', ['--fo', 'a.txt'], exists)
+    own('abbrev-he', ['--he'])
+    packed('abbrev-ke', ['--ke', 'a.txt'])
+    own('abbrev-lic', ['--lic'])
+    packed('abbrev-no', ['--no', '-c', 'a.txt'])
+    packed('abbrev-na', ['--na', '-c', 'a.txt'])
+    row('abbrev-presume', ['---p'])
+    row('abbrev-three-dashes', ['---'])
+    packed('abbrev-three-dashes-f', ['---', '-f'])
+    row('abbrev-q', ['--q', 'x.gz'])
+    row('abbrev-si', ['--si', 'x.gz'])
+    packed('abbrev-sy', ['--sy', 'a.txt'])
+    packed('abbrev-rec', ['--rec', 'a.txt'])
+    packed('abbrev-su', ['--su', '.zz', 'a.txt'])
+    row('abbrev-te', ['--te', 'x.gz'])
+    row('abbrev-verb', ['--verb', 'x.gz'])
+    own('abbrev-vers', ['--vers'])
+    packed('abbrev-fa', ['--fa', '-c', 'a.txt'])
+    packed('abbrev-be', ['--be', '-c', 'a.txt'])
+    row('abbrev-lz', ['--lz', 'a.txt'])
+    packed('abbrev-bi', ['--bi=3', '-c', 'a.txt'])
+    # Ambiguous prefixes, listed in the table's order.
+    for prefix in ('--b', '--f', '--l', '--li', '--n', '--r', '--s', '--t', '--v', '--ve', '--ver', '--=x', '--s=1',
+                   '--l=1'):
+        row('ambiguous' + prefix[1:].replace('=', '-eq-'), [prefix, 'a.txt'])
+    # Names no option has.
+    for word in ('--frob', '--c=1', '--e', '--level=3', '--no-time', '--presume-input-tty', '---x', '--debug',
+                 '--stdoutx'):
+        row('unrecognized' + word[1:].replace('=', '-eq-'), [word, 'a.txt'])
+    row('unrecognized-utf8', ['--caf\u00e9', 'a.txt'])
+    # Arguments given to options that take none.
+    for given, name in (('--ascii=1', 'ascii'), ('--d=1', 'd'), ('--h=1', 'h'), ('--keep=1', 'keep'),
+                        ('--quiet=1', 'quiet'), ('--uncompress=1', 'uncompress'), ('--version=3', 'version'),
+                        ('---presume-input-tty=1', 'presume'), ('--rsyncable=1', 'rsyncable'), ('--stdout=', 'stdout'),
+                        ('--fast=', 'fast'), ('--to=1', 'to'), ('--list=1', 'list')):
+        row('no-argument-' + name, [given, 'a.txt'])
+    # Arguments missing.
+    for argv, name in ((['-S'], 'S'), (['--suffix'], 'suffix'), (['--suf'], 'suf'), (['-b'], 'b'), (['--bits'], 'bits'),
+                       (['--bi'], 'bi'), (['-c', 'a.txt', '-S'], 'S-last')):
+        row('requires-' + name, argv)
+    # Letters that are not options; the first bad letter of a cluster ends it.
+    for letter in ('x', '0', 'e', 'R', 's', 'u', 'p', 'y', 'C', 'T'):
+        row('invalid-' + ('upper-' + letter if letter.isupper() else letter), ['-' + letter, 'a.txt'])
+    row('invalid-10', ['-10', '-c', 'a.txt'])
+    row('invalid-in-cluster', ['-cx', 'a.txt'])
+    row('invalid-two', ['-x', '-y'])
+    row('invalid-quiet', ['-q', '-x'])
+    row('invalid-utf8-letter', ['-\u00e9'])
+    # Levels: digits one by one, the last level given wins.
+    packed('level-19', ['-19', '-c', 'a.txt'])
+    packed('level-9-fast', ['-9', '--fast', '-c', 'a.txt'])
+    packed('level-fast-best', ['--fast', '--best', '-c', 'a.txt'])
+    packed('level-after-operand', ['-1', '-c', 'a.txt', '-2'])
+    # Clusters, and an option's argument inline.
+    packed('cluster-cn9', ['-cn9', 'a.txt'])
+    packed('cluster-kf', ['-kf', 'a.txt'], exists)
+    packed('cluster-cS', ['-cS.zz', 'a.txt'])
+    packed('cluster-cb12', ['-cb12', 'a.txt'])
+    row('cluster-cbx', ['-cbx', 'a.txt'])
+    row('cluster-b12c', ['-b12c', 'a.txt'])
+    packed('cluster-Sx', ['-Sx'])
+    # Operands among options, --, and - for standard input.
+    packed('permute-after', ['a.txt', '-c'])
+    packed('dashdash-operand', ['-c', '--', 'a.txt', '-c'])
+    packed('dashdash-in-place', ['a.txt', '--', '-c'])
+    packed('dashdash-alone', ['--'])
+    packed('dashdash-trailing', ['-c', 'a.txt', '--'])
+    packed('dash-twice', ['-c', '-', '-'], stdin=OPT_TEXT)
+    row('dash-decompress', ['-d', '--', '-'], stdin=member)
+    # POSIXLY_CORRECT, set to anything (even empty), stops at the first operand.
+    for value, tag in (('1', ''), ('', '-empty')):
+        packed('posixly' + tag, ['a.txt', '-c'], env={'POSIXLY_CORRECT': value})
+    packed('posixly-dashdash', ['-c', 'a.txt', '--', '-c'], env={'POSIXLY_CORRECT': '1'})
+    packed('posixly-leading-dashdash', ['--', '-c', 'a.txt'], env={'POSIXLY_CORRECT': '1'})
+    # Help and version act at once, in argument order.
+    own('help-then-bad', ['--help', '-x'])
+    row('bad-then-help', ['-x', '--help'])
+    own('version-then-bad', ['-V', '-x'])
+    row('bad-then-version', ['-x', '-V'])
+    own('cluster-Vx', ['-Vx'])
+    row('cluster-xV', ['-xV'])
+    own('cluster-hV', ['-hV'])
+    own('cluster-Vh', ['-Vh'])
+    own('license-then-help', ['-L', '-h'])
+    own('help-then-version', ['--help', '--version'])
+    own('version-then-help', ['--version', '--help'])
+    own('help-after-operand', ['-c', 'nofile', '--help'])
+    own('help-before-operand', ['--help', 'nofile'])
+    own('help-h-equals', ['-h=1'])
+    own('help-H', ['-H'])
+    own('version-then-bits', ['-V', '-bx'])
+    row('bits-then-version', ['-bx', '-V'])
+    own('version-then-Z', ['-V', '-Z'])
+    row('Z-then-version', ['-Z', '-V'])
+    own('version-then-suffix', ['-S', '', '-V'])
+    own('version-quiet', ['-q', '--version'])
+    own('rsyncable-then-help', ['--rsyncable', '--help'])
+    # The hidden options.
+    packed('ascii-c', ['-a', '-c', 'a.txt'])
+    packed('ascii-twice', ['-aa', '-c', 'a.txt'])
+    packed('ascii-then-quiet', ['-a', '-q', '-c', 'a.txt'])
+    packed('quiet-then-ascii', ['-q', '-a', '-c', 'a.txt'])
+    packed('ascii-in-place', ['-a', 'a.txt'])
+    own('ascii-version', ['-a', '-V'])
+    row('ascii-decompress', ['-a', '-dc', 'x.gz'])
+    packed('bits-12', ['-b', '12', '-c', 'a.txt'])
+    packed('bits-inline', ['-b12', '-c', 'a.txt'])
+    packed('bits-empty', ['-b', '', '-c', 'a.txt'])
+    packed('bits-leading-zero', ['-b', '007', '-c', 'a.txt'])
+    packed('bits-huge', ['-b', '99999999999999999999', '-c', 'a.txt'])
+    packed('bits-zero', ['-b', '0', '-c', 'a.txt'])
+    packed('bits-twice', ['-b1', '-b2', '-c', 'a.txt'])
+    for value, tag in (('x', 'x'), ('+3', 'plus'), (' 3', 'space'), ('3 ', 'trailing-space'), ('0x10', 'hex'),
+                       ('-3', 'negative')):
+        row('bits-not-integer-' + tag, ['-b', value, '-c', 'a.txt'])
+    row('bits-takes-next', ['--bits', '-c', 'a.txt'])
+    row('Z', ['-Z', 'a.txt'])
+    row('Z-quiet', ['-Zq', 'a.txt'])
+    packed('m-c', ['-m', '-c', 'a.txt'])
+    packed('M-c', ['-M', '-c', 'a.txt'])
+    packed('n-M-c', ['-n', '-M', '-c', 'a.txt'])
+    packed('m-N-c', ['-m', '-N', '-c', 'a.txt'])
+    packed('N-m-c', ['-N', '-m', '-c', 'a.txt'])
+    packed('n-N-c', ['-n', '-N', '-c', 'a.txt'])
+    packed('N-n-c', ['-N', '-n', '-c', 'a.txt'])
+    packed('m-in-place', ['-m', 'a.txt'])
+    packed('n-in-place', ['-n', 'a.txt'])
+    packed('presume-f', ['---presume-input-tty', '-f'], stdin=OPT_TEXT)
+    row('presume-d', ['---presume-input-tty', '-d'], stdin=member)
+    row('presume-t', ['---presume-input-tty', '-t'], stdin=member)
+    row('presume-dc-file', ['---presume-input-tty', '-dc', 'x.gz'])
+    packed('presume-c-file', ['---presume-input-tty', '-c', 'a.txt'])
+    packed('presume-in-place', ['---presume-input-tty', 'a.txt'])
+    packed('synchronous-c', ['--synchronous', '-c', 'a.txt'])
+    row('synchronous-d', ['--synchronous', '-d', 'x.gz'])
+    packed('synchronous-k', ['--synchronous', '-k', 'a.txt'])
+    return out
+
+
+def name_cases():
+    """name-*: the program's names. gzip under another name speaks as that
+    name: its option errors print argv[0] as given (a trailing .exe
+    dropped), every other message the base name. gunzip and zcat are GNU
+    gzip's scripts: --help and --version are theirs only as the first
+    argument, and everything else is gzip -d (or -cd) speaking as gzip."""
+    member = gnu_member(OPT_TEXT, 6, 'a.txt')
+    files = fixtures(('a.txt', OPT_TEXT), ('x.gz', member))
+    out = []
+
+    def row(name, argv, links=(), **kw):
+        out.append(Case('name-' + name, argv, files, links=links, **kw))
+
+    mygz = [('bin/mygz', 'gzip')]
+    for tag, argv in (('invalid', ['-x']), ('unrecognized', ['--frob']), ('ambiguous', ['--s']),
+                      ('requires', ['-S']), ('no-argument', ['--help=1']), ('bits', ['-b', 'x']), ('Z', ['-Z']),
+                      ('missing', ['nofile']), ('suffix', ['-S', '', 'a.txt'])):
+        row('mygz-' + tag, ['mygz'] + argv)
+        row('path-' + tag, ['./bin/mygz'] + argv, mygz)
+    row('mygz-help', ['mygz', '-h'], own_text=True)
+    row('mygz-ascii', ['mygz', '-a', '-c', 'a.txt'], compressed=True)
+    row('path-ascii', ['./bin/mygz', '-a', '-c', 'a.txt'], mygz, compressed=True)
+    row('exe-invalid', ['gzip.exe', '-x'])
+    row('exe-missing', ['gzip.exe', 'nofile'])
+    row('exe-path-invalid', ['./bin/gzip.exe', '-x'], [('bin/gzip.exe', 'gzip')])
+    row('exe-path-missing', ['./bin/gzip.exe', 'nofile'], [('bin/gzip.exe', 'gzip')])
+    row('exe-twice', ['x.exe.exe', '-x'])
+    row('exe-twice-path', ['./bin/x.exe.exe', '-x'], [('bin/x.exe.exe', 'gzip')])
+    row('exe-alone', ['.exe', '-x'])
+    row('exe-alone-path', ['./bin/.exe', '-Z'], [('bin/.exe', 'gzip')])
+    row('gunzip-help', ['gunzip', '--help'], own_text=True)
+    row('gunzip-help-later', ['gunzip', '-v', '--help'], own_text=True)
+    row('gunzip-help-then-v', ['gunzip', '--help', '-v'], own_text=True)
+    row('gunzip-version-then-help', ['gunzip', '--version', '--help'], own_text=True)
+    row('gunzip-hel', ['gunzip', '--hel'], own_text=True)
+    row('gunzip-vers', ['gunzip', '--vers'], own_text=True)
+    row('gunzip-L', ['gunzip', '-L'], own_text=True)
+    row('gunzip-V', ['gunzip', '-V'], own_text=True)
+    row('zcat-help-then-version', ['zcat', '--help', '--version'], own_text=True)
+    row('zcat-version-file', ['zcat', '--version', 'x.gz'], own_text=True)
+    row('zcat-h', ['zcat', '-h'], own_text=True)
+    row('gunzip-dashdash-help', ['gunzip', '--', '--help'])
+    row('gunzip-invalid', ['gunzip', '-x'])
+    row('zcat-invalid', ['zcat', '-x'])
+    row('gunzip-unrecognized', ['gunzip', '--frob'])
+    row('gunzip-path-invalid', ['./bin/gunzip', '-x'], [('bin/gunzip', 'gunzip')])
+    row('zcat-path-file', ['./bin/zcat', 'x.gz'], [('bin/zcat', 'zcat')])
+    row('gunzip-missing', ['gunzip', 'nofile'])
+    return out
+
+
 def all_cases():
-    return decompression_cases() + plant_cases() + compression_cases() + size_cases()
+    return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
+            name_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
@@ -336,8 +585,9 @@ def programs(label, binary):
     if names.exists():
         shutil.rmtree(names)
     names.mkdir(parents=True)
-    for name in NAMES:
-        (names / name).symlink_to(GNU_BIN / name if binary is None else binary.resolve())
+    for name in NAMES + OTHER_NAMES:
+        gnu = GNU_BIN / (name if name in NAMES else 'gzip')
+        (names / name).symlink_to(gnu if binary is None else binary.resolve())
     return names
 
 
