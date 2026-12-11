@@ -43,6 +43,7 @@ fn help_text(prog: str) {
     print("  -r, --recursive   go into directories")
     print("  -S, --suffix=SUF  use SUF instead of .gz")
     print("  -t, --test        test compressed files")
+    print("  -v, --verbose     name each file and give its compression ratio")
     print("  -V, --version     print the version")
     print("  -1, --fast        compress faster")
     print("  -9, --best        compress better (-2 to -8 lie between)")
@@ -50,7 +51,7 @@ fn help_text(prog: str) {
     print("")
     print("With no FILE, or when FILE is -, read standard input. Levels,")
     print("--fast, --best and --synchronous may also be given in GZIP.")
-    print("Not yet: -l (--list), the -v report, --rsyncable, and reading")
+    print("Not yet: -l (--list), --rsyncable, and reading")
     print("compress, pack, LZH and zip data.")
 }
 
@@ -65,7 +66,9 @@ fn show(prog: str, rep: gz.Report, quiet: bool) {
     // -q quiets warnings; errors are always printed.
     if quiet && rep.status == 2 { return }
     for n in rep.notes {
-        if n.newline {
+        if n.raw {
+            io.write_err(n.text)
+        } else if n.newline {
             eprint("\n{prog}: {n.text}")
         } else {
             eprint("{prog}: {n.text}")
@@ -87,8 +90,10 @@ fn decompress_stdin(prog: str, o: cli.Options, mut stop: bool) -> int {
         return 1
     }
     var input = flate.input_file(fs.stdin(), 65536)
-    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose, o.force)
+    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose, o.force, "")
     show(prog, rep, o.quiet)
+    // -v: a test says OK; decompressing standard input says nothing more.
+    if o.verbose && o.test && rep.status != 1 { io.write_err(" OK\n") }
     stop = rep.fatal
     rep.status
 }
@@ -333,10 +338,19 @@ fn decompress_file(
     if !to_file {
         var input = flate.input_file(f, 65536)
         // -f passes what is not a member through, to standard output or a test.
-        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose, o.force)
+        let marker = if o.verbose then "{shown(path)}:\t" else ""
+        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose, o.force, marker)
         fs.close(take f) else |_| {}
         if !o.test { sync_stdout(o) }
         show(prog, rep, o.quiet)
+        if o.verbose && rep.status != 1 {
+            if o.test {
+                io.write_err(" OK\n")
+            } else {
+                let ratio = gz.ratio(rep.made, gz.compressed_bytes(rep))
+                io.write_err("{ratio} -- replaced with stdout\n")
+            }
+        }
         stop = rep.fatal
         return rep.status
     }
@@ -386,7 +400,8 @@ fn decompress_file(
         return failed
     }
     var input = flate.input_file(f, 65536)
-    let rep = gz.decode(mut input, w, true, path, o.verbose, false)
+    let marker = if o.verbose then "{shown(path)}:\t" else ""
+    let rep = gz.decode(mut input, w, true, path, o.verbose, false, marker)
     fs.close(take f) else |_| {}
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
@@ -395,6 +410,11 @@ fn decompress_file(
     if rep.status == 1 {
         fs.remove(out) else |_| {}
         return 1
+    }
+    if o.verbose {
+        let ratio = gz.ratio(rep.made, gz.compressed_bytes(rep))
+        let done = if o.keep then "created" else "replaced with"
+        io.write_err("{ratio} -- {done} {shown(out)}\n")
     }
     keep_owner(out, info)
     // The permission bits only: the sticky bit does not follow (GNU gzip).
@@ -491,12 +511,21 @@ fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
     // Standard input has no time in the header, and no name until a file
     // has been read in the same run; then GNU gzip names it "stdin".
     let origin = gz.Origin { named: after_file && cli.keeps_name(o, true), name: "stdin", mtime: 0 }
-    let _ = gz.encode(mut input, mut out, origin, o.level) else |_| {
+    let made = gz.encode(mut input, mut out, origin, o.level) else |_| {
         eprint("{prog}: stdout: write error")
         return 1
     }
     sync_stdout(o)
+    if o.verbose { io.write_err("{deflate_ratio(made.size, out.made, origin)}\n") }
     0
+}
+
+// -v's ratio when compressing: the input's length against the deflate bytes
+// (the member less its header and trailer).
+fn deflate_ratio(size: int, member: int, origin: gz.Origin) -> str {
+    var header = 10
+    if origin.named { header += origin.name.bytes().len + 1 }
+    gz.ratio(size, member - header - 8)
 }
 
 fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut stop: bool) -> int {
@@ -542,13 +571,18 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut s
         read_one = true
         var input = flate.input_file(f, 65536)
         var out = flate.bits_file(fs.stdout())
-        let _ = gz.encode(mut input, mut out, origin, o.level) else |_| {
+        let made = gz.encode(mut input, mut out, origin, o.level) else |_| {
             fs.close(take f) else |_| {}
             eprint("{prog}: {path}: read or write error")
             return 1
         }
         fs.close(take f) else |_| {}
         sync_stdout(o)
+        if o.verbose {
+            io.write_err(
+                "{shown(path)}:\t{deflate_ratio(made.size, out.made, origin)} -- replaced with stdout\n",
+            )
+        }
         return status
     }
     let suffix = str_from_utf8(o.suffix) else ".gz"
@@ -567,7 +601,7 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut s
     var input = flate.input_file(f, 65536)
     var packed = flate.bits_file(w)
     var failed = false
-    let _ = gz.encode(mut input, mut packed, origin, o.level) else |_| {
+    let made = gz.encode(mut input, mut packed, origin, o.level) else |_| {
         failed = true
         flate.Deflated { crc: 0, size: 0 }
     }
@@ -589,6 +623,12 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut s
     ) else |_| {}
     if !o.keep {
         fs.remove(path) else |_| { return open_error(prog, path) }
+    }
+    if o.verbose {
+        let done = if o.keep then "created" else "replaced with"
+        io.write_err(
+            "{shown(path)}:\t{deflate_ratio(made.size, packed.made, origin)} -- {done} {shown(out)}\n",
+        )
     }
     status
 }

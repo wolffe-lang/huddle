@@ -1,3 +1,5 @@
+use std.fmt
+use std.fmt.decimal
 // Reading gzip members (RFC 1952 §2.3) through the streaming inflate: the
 // header and its checks, each member's CRC-32 and length against what was
 // made, members one after another, and what may follow the last. What goes
@@ -8,26 +10,53 @@ use std.fs
 use flate
 
 /// One message: its text after "PROGRAM: ", and whether GNU gzip starts it
-/// on a new line.
+/// on a new line; or, raw, text printed as it is (-v's "NAME:\t", which the
+/// rest of the line follows).
 pub struct Note {
     newline: bool,
     text: str,
+    raw: bool,
 }
 
 /// What reading one input came to: status 0, 1 (an error) or 2 (a warning),
 /// the messages in order, the bytes made, and whether the error ends the
 /// whole run (GNU gzip stops at an unexpected end of input or a format
-/// violation, leaving the operands after it alone).
+/// violation, leaving the operands after it alone). For the ratio: the
+/// bytes read, whether the input was exactly one member and nothing after
+/// it, and that member's header and trailer bytes.
 pub struct Report {
     status: int,
     notes: List[Note],
     made: int,
     fatal: bool,
+    consumed: int,
+    single: bool,
+    overhead: int,
 }
 
 fn note(mut rep: Report, status: int, newline: bool, text: str) {
-    (mut rep.notes).push(Note { newline: newline, text: copy text })
+    (mut rep.notes).push(Note { newline: newline, text: copy text, raw: false })
     if status == 1 || rep.status == 0 { rep.status = status }
+}
+
+// -v's "NAME:\t" before the rest of the line.
+fn mark(mut rep: Report, marker: str) {
+    if marker != "" { (mut rep.notes).push(Note { newline: false, text: copy marker, raw: true }) }
+}
+
+/// GNU gzip's ratio as it prints it: 100 x (made - compressed) / made as a
+/// double, with C's %5.1f (the exact value, half to even), then "%"; " -Inf%"
+/// when nothing was made.
+pub fn ratio(made: int, compressed: int) -> str {
+    if made == 0 { return " -Inf%" }
+    let x = 100.0 * (made - compressed) as f64 / made as f64
+    "{fmt.pad_left(decimal.to_str_fixed(x, 1), 5)}%"
+}
+
+/// The bytes the ratio counts as compressed: every byte read, less the
+/// header and trailer when the input was one member and nothing else.
+pub fn compressed_bytes(rep: Report) -> int {
+    if rep.single then rep.consumed - rep.overhead else rep.consumed
 }
 
 fn hex2(v: int) -> str {
@@ -59,6 +88,15 @@ fn read_le(mut r: flate.Input, n: int) -> int ! flate.ReadErrors {
 fn ended(mut rep: Report, name: str) {
     note(mut rep, 1, true, "{name}: unexpected end of file")
     rep.fatal = true
+}
+
+// Read and drop everything left in r.
+fn drain(mut r: flate.Input) {
+    loop {
+        let more = flate.input_more(mut r) else |_| { false }
+        if !more { break }
+        let _ = flate.read_byte(mut r) else |_| { 0 }
+    }
 }
 
 // Whether everything left in r is zero bytes; reads it all.
@@ -108,9 +146,11 @@ fn pass_through(
 
 /// Decode every member of r, writing what they make to out (or only
 /// counting it, for -t). name is the input's name in messages; verbose adds
-/// the trailing-zero note GNU gzip prints under -v. pass (-f, writing to
-/// standard output or testing) copies what is not a member through as it
-/// is, the input's start or what follows a member.
+/// the notes GNU gzip prints under -v (trailing zeros, an extra field), and
+/// marker, when not empty, is -v's "NAME:\t", put once the first header is
+/// taken. pass (-f, writing to standard output or testing) copies what is
+/// not a member through as it is, the input's start or what follows a
+/// member.
 pub fn decode(
     mut r: flate.Input,
     out: fs.File,
@@ -118,18 +158,49 @@ pub fn decode(
     name: str,
     verbose: bool,
     pass: bool,
+    marker: str,
 ) -> Report {
-    var rep = Report { status: 0, notes: List[Note](), made: 0, fatal: false }
-    var first = true
+    var rep = Report {
+        status: 0,
+        notes: List[Note](),
+        made: 0,
+        fatal: false,
+        consumed: 0,
+        single: false,
+        overhead: 0,
+    }
+    read_members(mut r, out, write, name, verbose, pass, marker, mut rep)
+    rep.consumed = flate.input_consumed(r)
+    rep
+}
+
+fn read_members(
+    mut r: flate.Input,
+    out: fs.File,
+    write: bool,
+    name: str,
+    verbose: bool,
+    pass: bool,
+    marker: str,
+    mut rep: Report,
+) {
+    var count = 0
     loop {
+        let first = count == 0
         // At a member's start: the end, a member, or what follows the last.
+        let start = flate.input_consumed(r)
         let more = flate.input_more(mut r) else |_| {
             note(mut rep, 1, true, "{name}: read error")
-            return rep
+            return
         }
         if !more {
-            if first && !pass { ended(mut rep, name) }
-            return rep
+            if first && pass {
+                mark(mut rep, marker)
+            } else if first {
+                ended(mut rep, name)
+            }
+            rep.single = count == 1
+            return
         }
         let id1 = flate.read_byte(mut r) else |_| { 0 }
         let more2 = flate.input_more(mut r) else |_| { false }
@@ -137,6 +208,7 @@ pub fn decode(
             // One byte left: passed on, a zero byte after a member, or a
             // member cut short; a lone zero byte is no member at all.
             if pass {
+                if first { mark(mut rep, marker) }
                 pass_through(mut r, out, write, [id1 as byte], mut rep, name)
             } else if id1 == 0 && first {
                 note(mut rep, 1, true, "{name}: not in gzip format")
@@ -147,7 +219,7 @@ pub fn decode(
             } else {
                 ended(mut rep, name)
             }
-            return rep
+            return
         }
         let id2 = flate.read_byte(mut r) else |_| { 0 }
         if id1 != 31 || id2 != 139 {
@@ -158,14 +230,15 @@ pub fn decode(
                 let other = other_format(mut r, id1, id2)
                 if other != "" {
                     note(mut rep, 1, true, "{name}: {other} data -- not supported yet")
-                    return rep
+                    return
                 }
                 if id1 == 80 && id2 == 75 {
                     note(mut rep, 1, true, "{name}: not a valid zip file")
-                    return rep
+                    return
                 }
             }
             if pass {
+                if first { mark(mut rep, marker) }
                 pass_through(mut r, out, write, [id1 as byte, id2 as byte], mut rep, name)
             } else if first {
                 note(mut rep, 1, true, "{name}: not in gzip format")
@@ -175,32 +248,37 @@ pub fn decode(
                     note(mut rep, 2, true, "{name}: decompression OK, trailing zero bytes ignored")
                 }
             } else {
+                drain(mut r)
                 note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
             }
-            return rep
+            return
         }
         var crc = flate.crc32_start()
         flate.crc32_update(mut crc, [31 as byte, 139 as byte], 0, 2)
-        let header = read_header(mut r, mut crc, name) else |e| match e {
+        let header = read_header(mut r, mut crc, name, verbose, mut rep) else |e| match e {
             truncated => {
                 ended(mut rep, name)
-                return rep
+                return
             },
             io => {
                 note(mut rep, 1, true, "{name}: read error")
-                return rep
+                return
             },
         }
         if header.text != "" {
             note(mut rep, header.status, false, header.text)
-            if header.status == 1 { return rep }
+            if header.status == 1 { return }
+        }
+        if first {
+            rep.overhead = flate.input_consumed(r) - start + 8
+            mark(mut rep, marker)
         }
         var o = if write then flate.output_file(out) else flate.output_discard()
         r.lookahead = true
         let ok = body(mut r, mut o, mut rep, name, write)
         rep.made += o.made
-        if !ok { return rep }
-        first = false
+        if !ok { return }
+        count += 1
     }
 }
 
@@ -210,7 +288,15 @@ struct Header {
     text: str,
 }
 
-fn read_header(mut r: flate.Input, mut crc: flate.Crc32, name: str) -> Header ! flate.ReadErrors {
+// Under -v an extra field is noted before it is skipped, so the note
+// stands even when the field is cut short.
+fn read_header(
+    mut r: flate.Input,
+    mut crc: flate.Crc32,
+    name: str,
+    verbose: bool,
+    mut rep: Report,
+) -> Header ! flate.ReadErrors {
     let cm = header_byte(mut r, mut crc)?
     if cm != 8 { return Header { status: 1, text: "{name}: unknown method {cm} -- not supported" } }
     let flg = header_byte(mut r, mut crc)?
@@ -221,6 +307,7 @@ fn read_header(mut r: flate.Input, mut crc: flate.Crc32, name: str) -> Header ! 
     for _ in 0..6 { let _ = header_byte(mut r, mut crc)? }
     if flg & 4 != 0 {
         let n = header_byte(mut r, mut crc)? | header_byte(mut r, mut crc)? << 8
+        if verbose { note(mut rep, 0, false, "{name}: extra field of {n} bytes ignored") }
         for _ in 0..n { let _ = header_byte(mut r, mut crc)? }
     }
     if flg & 8 != 0 {
