@@ -524,9 +524,59 @@ def name_cases():
     return out
 
 
+def env_cases():
+    """env-*: the GZIP variable. GNU gzip 1.15 reads it as options before the
+    command line's, split on spaces and tabs only, with the same grammar
+    (abbreviations, -S and -b taking the next word, -- and operands, which
+    are skipped, POSIXLY_CORRECT), keeps only levels, --fast, --best,
+    --rsyncable and --synchronous, and says nothing about the rest."""
+    member = gnu_member(OPT_TEXT, 6, 'a.txt')
+    files = fixtures(('a.txt', OPT_TEXT), ('x.gz', member))
+    out = []
+
+    def row(name, value, argv=('-c', 'a.txt'), program='gzip', **kw):
+        kw.setdefault('compressed', True)
+        env = {'GZIP': value}
+        env.update(kw.pop('more', {}))
+        out.append(Case('env-' + name, [program] + list(argv), files, env=env, **kw))
+
+    for name, value in (('9', '-9'), ('1', '-1'), ('6', '-6'), ('best', '--best'), ('fast', '--fast'),
+                        ('be', '--be'), ('fa', '--fa'), ('best-fast', '--best --fast'), ('last-1', '-9 -1'),
+                        ('last-9', '-1 -9'), ('spaces', '  -9  '), ('tab', '\t-9'), ('tab-between', '-1\t-9'),
+                        ('newline', '--best\n'), ('cr', '--best\r'), ('form-feed', '--best\f'),
+                        ('cluster-n9', '-n9'), ('cluster-91', '-91'), ('cluster-19', '-19'), ('10', '-10'),
+                        ('0', '-0'), ('invalid-then-9', '-x9'), ('S-takes-9', '-S9'), ('S-takes-word', '-S -9'),
+                        ('suffix-takes-word', '--suffix -9'), ('suffix-equals', '--suffix=x -9'), ('b-takes-9', '-b9'),
+                        ('b-takes-word', '-b -9'), ('dashdash', '-- -9'), ('after-dashdash', '-9 -- -1'),
+                        ('operand', 'x -9'), ('dash', '- -9'), ('unrecognized', '--frob -9'), ('ambiguous', '--b -9'),
+                        ('no-argument', '--be=1 -9'), ('empty-name', '--=1 -9'), ('word', 'hello'), ('empty', ''),
+                        ('quoted', '"--best"'), ('help', '--help'), ('help-9', '-9 --help'), ('version-cluster', '-V9'),
+                        ('Z-cluster', '-Z9'), ('ascii', '-a'), ('n', '-n'), ('N', '-N'), ('m', '-m'), ('h', '-h'),
+                        ('synchronous', '--synchronous'), ('sync', '--sync')):
+        row(name, value)
+    row('operand-posixly', 'x -9', more={'POSIXLY_CORRECT': '1'})
+    row('quiet', '-q', ['x.gz'])
+    row('force', '-f', ['x.gz'])
+    row('test', '-t', ['x.gz'])
+    row('list', '-l', ['x.gz'])
+    row('verbose', '-v', ['a.txt'])
+    row('stdout', '-c', ['a.txt'])
+    row('keep', '-k', ['a.txt'])
+    row('suffix', '-S .zz', ['a.txt'])
+    row('recursive', '-r', ['a.txt'])
+    row('synchronous-in-place', '--synchronous', ['a.txt'])
+    row('decompress', '-d', [], stdin=OPT_TEXT)
+    row('command-line-wins', '-1', ['-9', '-c', 'a.txt'])
+    row('command-line-wins-fast', '-9', ['--fast', '-c', 'a.txt'])
+    row('gunzip', '-9', ['-c', 'x.gz'], program='gunzip', compressed=False)
+    row('zcat-verbose', '-v', ['x.gz'], program='zcat', compressed=False)
+    row('gunzip-in-place', '-1', ['x.gz'], program='gunzip', compressed=False)
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
-            name_cases())
+            name_cases() + env_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
