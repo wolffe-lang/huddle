@@ -998,10 +998,87 @@ def status_cases():
     return out
 
 
+def notyet_cases():
+    """notyet-*: what GNU gzip 1.15 does that huddle does not yet, held to
+    huddle's refusal by name: the other formats GNU gzip reads (compress's
+    LZW, pack, LZH, the first entry of a zip), --rsyncable on the command
+    line or in GZIP, and shortening a name that would pass the file system's
+    limit. Each input is kept and no output is left."""
+    text = OPT_TEXT
+    out = []
+
+    def row(name, argv, setup, expect, program='gzip', **kw):
+        out.append(Case('notyet-' + name, [program] + argv, setup, expect=expect, **kw))
+
+    def refused(name, what, exists=(), absent=(), newline=True):
+        lead = b'\n' if newline else b''
+        return {'status': 1, 'stdout': b'', 'stderr': lead + b'gzip: ' + name + b': ' + what + b'\n',
+                'exists': exists, 'absent': absent}
+
+    lzw = b'\x1f\x9d\x90' + text[:64]
+    pack = b'\x1f\x1e' + text[:64]
+    lzh = b'\x1f\xa0' + text[:64]
+    zipped = b'PK\x03\x04' + text[:64]
+    lzw_note = b'compress (LZW) data -- not supported yet'
+    row('lzw-gunzip', ['x.Z'], make(file('x.Z', lzw)), refused(b'x.Z', lzw_note, ['x.Z'], ['x']), program='gunzip')
+    row('lzw-zcat', ['x.Z'], make(file('x.Z', lzw)), refused(b'x.Z', lzw_note, ['x.Z']), program='zcat')
+    row('lzw-test', ['-t', 'x.Z'], make(file('x.Z', lzw)), refused(b'x.Z', lzw_note, ['x.Z']))
+    row('lzw-force', ['-dcf', 'x.Z'], make(file('x.Z', lzw)), refused(b'x.Z', lzw_note, ['x.Z']))
+    row('lzw-stdin', ['-dc'], None, refused(b'stdin', lzw_note), stdin=lzw)
+    row('pack', ['x.z'], make(file('x.z', pack)), refused(b'x.z', b'pack data -- not supported yet', ['x.z'], ['x']),
+        program='gunzip')
+    row('lzh', ['x.gz'], make(file('x.gz', lzh)), refused(b'x.gz', b'LZH data -- not supported yet', ['x.gz'], ['x']),
+        program='gunzip')
+    row('zip', ['one.zip'], make(file('one.zip', zipped)), refused(b'one.zip', b'zip data -- not supported yet',
+                                                                    ['one.zip']), program='zcat')
+    row('zip-S', ['-S', '.zip', 'one.zip'], make(file('one.zip', zipped)),
+        refused(b'one.zip', b'zip data -- not supported yet', ['one.zip'], ['one']), program='gunzip')
+    rsync = {'status': 1, 'stdout': b'', 'stderr': b'gzip: option --rsyncable is not supported yet\n',
+             'exists': ['a'], 'absent': ['a.gz']}
+    row('rsyncable', ['--rsyncable', 'a'], make(file('a', text)), rsync)
+    row('rsyncable-abbrev', ['--rs', 'a'], make(file('a', text)), rsync)
+    row('rsyncable-env', ['a'], make(file('a', text)), rsync, env={'GZIP': '--rsyncable'})
+    long = 'm' * 253
+    row('shorten', [long], make(file(long, text)),
+        refused(long.encode() + b'.gz', b'File name too long', [long], [long + '.gz']))
+    return out
+
+
+def blocked_cases():
+    """blocked-687-*: names that are not UTF-8, which huddle cannot open
+    until wolf-lang#687 gives std.fs byte paths. huddle refuses each by name
+    (an operand, an entry -r finds, the stored name -N would restore) and
+    never touches the files beside it, decoys named ? and ?.gz included.
+    Where the host will not make such a name, the row is REFUSED."""
+    text = OPT_TEXT
+    member = gnu_member(text, 6, 'a')
+    name = os.fsdecode(b'caf\xe9')
+    decoys = [file('?', b'decoy\n'), file('?.gz', member)]
+    out = []
+
+    def row(row_name, argv, steps, shown, exists, program='gzip'):
+        expect = {'status': 1, 'stdout': b'',
+                  'stderr': b'gzip: ' + shown + b': file names that are not UTF-8 are not supported yet\n',
+                  'exists': exists, 'unchanged': ['?', '?.gz']}
+        out.append(Case('blocked-687-' + row_name, [program] + argv, make(*(steps + decoys)), expect=expect,
+                        blocked='wolf-lang#687'))
+
+    quoted = b"'caf'$'\\351'"
+    row('compress', [name], [file(name, text)], quoted, [name])
+    row('compress-c', ['-c', name], [file(name, text)], quoted, [name])
+    row('decompress', [name + '.gz'], [file(name + '.gz', member)], b"'caf'$'\\351''.gz'", [name + '.gz'],
+        program='gunzip')
+    row('missing', [name], [], quoted, [])
+    row('recursive', ['-r', 'dd'], [file('dd/' + name, text)], b"'dd/caf'$'\\351'", ['dd/' + name])
+    row('stored-name', ['-N', 'x.gz'], [file('x.gz', crafted(text, b'caf\xe9.txt', 1500000000))],
+        b"'caf'$'\\351''.txt'", ['x.gz'], program='gunzip')
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
-            tty_cases() + status_cases())
+            tty_cases() + status_cases() + notyet_cases() + blocked_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
