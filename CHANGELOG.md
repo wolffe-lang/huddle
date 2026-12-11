@@ -2,6 +2,17 @@
 
 ## Unreleased — 0.1.0
 
+- Members and damage as GNU gzip reads them: trailing zero bytes and
+  garbage, a lone trailing byte, `-f` copying what is not a member through,
+  every header, trailer and block error in GNU gzip's words, a cut-short
+  member writing what GNU gzip writes, and the errors that end the run (a
+  walk under `-r` included). `-l`, `-lv` and `-lq` list every operand with
+  totals, `-r` going into directories; `-v` reports percentages and `-t -v`
+  says OK, every name quoted as GNU gzip quotes it. An interrupt,
+  termination or hang-up while working in place removes the partial output.
+  Two differences are published: a listing shows a file with trailing
+  bytes, and a refused later header in place keeps the input.
+
 - The comparison harness can interrupt a run through its terminal or with
   one signal to its process once an output file has grown, and close a
   run's output pipe after a few bytes; its self-test sees a gzip that
