@@ -2,6 +2,11 @@
 
 ## Unreleased — 0.1.0
 
+- The comparison harness can interrupt a run through its terminal or with
+  one signal to its process once an output file has grown, and close a
+  run's output pipe after a few bytes; its self-test sees a gzip that
+  ignores those signals differ.
+
 - The command: every GNU gzip option and abbreviation with its errors,
   `POSIXLY_CORRECT`, `--`, the hidden options, the `GZIP` variable and the
   program's names; headers, output names, modes, times and owners; `-N` and
