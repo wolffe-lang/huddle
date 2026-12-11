@@ -2,6 +2,10 @@
 
 ## Unreleased — 0.1.0
 
+- The level sweep in the repository: `tools/sweep` rebuilds its inputs from
+  pinned bytes, checks the committed levels against its record in every
+  gate (`sweep-table`), and repeats the sweep in a tier dispatched by hand.
+
 - Compress: `gzip FILE`, `-c`, `-k`, `-f`, standard input, `-1` to `-9`,
   `--fast`, `--best`, `-n`, `-N`, `-m` and `-M`, through a streaming deflate
   derived from den's, with each level's search set by a measured sweep.
