@@ -11,7 +11,9 @@ use std.fs
 pub error ReadErrors = {truncated, io}
 
 /// Compressed bytes being read: the current chunk, the next bit in it, and
-/// how many bytes came before it.
+/// how many bytes came before it. lookahead makes inflate decode a symbol
+/// only while the input holds the bits GNU gzip looks at first (a gzip
+/// member's reader sets it; a raw stream is read to its last bit).
 pub struct Input {
     file: fs.File,
     from_file: bool,
@@ -23,6 +25,7 @@ pub struct Input {
     bit: int,
     taken: int,
     ended: bool,
+    lookahead: bool,
 }
 
 fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Input {
@@ -39,6 +42,7 @@ fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Inpu
         bit: 0,
         taken: 0,
         ended: false,
+        lookahead: false,
     }
 }
 
@@ -83,6 +87,42 @@ fn refill(mut r: Input) -> bool ! {io} {
 pub fn input_more(mut r: Input) -> bool ! {io} {
     if r.pos < r.buf.len { return true }
     refill(mut r)?
+}
+
+/// Whether at least bits more bits are left in the input. Near the end of
+/// a chunk it reads the next one in behind the bytes not yet used, so the
+/// answer is about the whole input, not the chunk.
+pub fn input_has_bits(mut r: Input, bits: int) -> bool ! {io} {
+    while (r.buf.len - r.pos) * 8 - r.bit < bits {
+        if r.ended { return false }
+        var next = List[byte]()
+        var n = 0
+        if r.from_file {
+            n = fs.read_into(mut r.file, mut next, r.chunk) else |e| match e {
+                eof => { 0 },
+                io => { return io },
+            }
+        } else {
+            n = r.data.len - r.at
+            if n > r.chunk { n = r.chunk }
+            for i in 0..n { (mut next).push(r.data[r.at + i]) }
+            r.at += n
+        }
+        if n == 0 {
+            r.ended = true
+            return false
+        }
+        // At most two bytes are left; they move to the front, the new chunk
+        // after them, in the buffer the input already owns.
+        var rest = List[byte]()
+        for i in r.pos..r.buf.len { (mut rest).push(r.buf[i]) }
+        (mut r.buf).reset()
+        for v in rest { (mut r.buf).push(v) }
+        for v in next { (mut r.buf).push(v) }
+        r.pos = 0
+        r.taken += n
+    }
+    true
 }
 
 /// Bytes of the input used so far, a partly used byte counted.
@@ -207,6 +247,22 @@ pub fn put_back(mut o: Output, distance: int, length: int) -> () ! {io} {
         put(mut o, b)?
         from = from + 1 & 32767
     }
+}
+
+/// Hand on what was made up to the last whole 32 KiB of this output, and
+/// drop the rest: what GNU gzip has written of a member when its data turns
+/// out to break the format.
+pub fn output_flush_window(mut o: Output) -> () ! {io} {
+    let keep = o.made - o.made % 32768 - (o.made - o.buf.len)
+    if keep <= 0 {
+        (mut o.buf).reset()
+        return
+    }
+    var part = List[byte]()
+    for i in 0..keep { (mut part).push(o.buf[i]) }
+    (mut o.buf).reset()
+    for v in part { (mut o.buf).push(v) }
+    output_flush(mut o)?
 }
 
 /// Hand on everything made so far.
