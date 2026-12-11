@@ -46,6 +46,7 @@ import stat
 import struct
 import subprocess
 import sys
+import termios
 import time
 import zlib
 
@@ -1101,6 +1102,11 @@ def on_terminal(case, work, env):
     case's typed bytes go to the terminal at once, its answer once the
     program has written to standard error."""
     master, slave = pty.openpty()
+    # Bytes written to the terminal reach the case unchanged (no newline
+    # translation), so compressed output there can still be compared by rule.
+    attrs = termios.tcgetattr(slave)
+    attrs[1] &= ~termios.OPOST
+    termios.tcsetattr(slave, termios.TCSANOW, attrs)
     tty_in, tty_out = case.tty in ('in', 'both'), case.tty in ('out', 'both')
     child = subprocess.Popen(case.argv, cwd=work, env=env, stdin=slave if tty_in else subprocess.PIPE,
                              stdout=slave if tty_out else subprocess.PIPE, stderr=subprocess.PIPE)
