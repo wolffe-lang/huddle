@@ -1382,7 +1382,7 @@ def differences(case, want, got, sizes):
 def show(value):
     if isinstance(value, bytes):
         return repr(value[:300]) + (' ...[%d bytes]' % len(value) if len(value) > 300 else '')
-    if isinstance(value, dict):
+    if isinstance(value, dict) and all(isinstance(v, dict) for v in value.values()):
         value = plain(value)
     return json.dumps(value, sort_keys=True)[:600]
 
