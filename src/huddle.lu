@@ -91,6 +91,11 @@ struct Run {
     overhead: int,
 }
 
+// -f copies what is not a member through, to standard output or a test.
+fn pass_mode(o: cli.Options) -> int {
+    if o.force then gz.PASS else gz.NO_PASS
+}
+
 fn decompress_stdin(prog: str, o: cli.Options, mut run: Run) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
@@ -104,7 +109,7 @@ fn decompress_stdin(prog: str, o: cli.Options, mut run: Run) -> int {
     }
     var input = flate.input_file(fs.stdin(), 65536)
     if o.list { return list_input(prog, o, mut input, "stdin", "stdout", 0, mut run) }
-    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose, o.force, "")
+    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose, pass_mode(o), "")
     show(prog, rep, o.quiet)
     // -v: a test says OK; decompressing standard input says nothing more.
     if o.verbose && o.test && rep.status != 1 { io.write_err(" OK\n") }
@@ -355,7 +360,7 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
         var input = flate.input_file(f, 65536)
         // -f passes what is not a member through, to standard output or a test.
         let marker = if o.verbose then "{shown(path)}:\t" else ""
-        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose, o.force, marker)
+        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose, pass_mode(o), marker)
         fs.close(take f) else |_| {}
         if !o.test { sync_stdout(o) }
         show(prog, rep, o.quiet)
@@ -417,7 +422,7 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
     }
     var input = flate.input_file(f, 65536)
     let marker = if o.verbose then "{shown(path)}:\t" else ""
-    let rep = gz.decode(mut input, w, true, path, o.verbose, false, marker)
+    let rep = gz.decode(mut input, w, true, path, o.verbose, gz.NO_PASS, marker)
     fs.close(take f) else |_| {}
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
@@ -704,7 +709,15 @@ fn list_input(
     file_time: int,
     mut run: Run,
 ) -> int {
-    let rep = gz.decode(mut input, fs.stdout(), false, label, o.verbose, false, "")
+    let rep = gz.decode(
+        mut input,
+        fs.stdout(),
+        false,
+        label,
+        o.verbose,
+        if o.force then gz.LIST_PASS else gz.NO_PASS,
+        "",
+    )
     show(prog, rep, o.quiet)
     if rep.fatal {
         run.stop = true

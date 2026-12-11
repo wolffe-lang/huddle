@@ -64,7 +64,7 @@ fn main() {
     for level in 1..10 {
         let m = member(text, true, "a.txt", 1700000000, level)
         var input = flate.input_bytes(m, 4096)
-        let rep = gz.decode(mut input, fs.stdout(), false, "x.gz", false, false, "")
+        let rep = gz.decode(mut input, fs.stdout(), false, "x.gz", false, gz.NO_PASS, "")
         assert(rep.status == 0 && rep.notes.len == 0 && rep.made == text.len)
     }
     print("PASS member-read-back")

@@ -153,20 +153,30 @@ fn pass_through(
     rep.made += o.made
 }
 
+/// Not passing anything through: what is not a member is an error or a
+/// warning.
+pub const NO_PASS: int = 0
+
+/// -f writing to standard output or testing: what is not a member, at the
+/// input's start or after a member, is copied through as it is.
+pub const PASS: int = 1
+
+/// -lf: an input -f would copy through from its start is not in gzip
+/// format, even one too short to say.
+pub const LIST_PASS: int = 2
+
 /// Decode every member of r, writing what they make to out (or only
 /// counting it, for -t). name is the input's name in messages; verbose adds
 /// the notes GNU gzip prints under -v (trailing zeros, an extra field), and
 /// marker, when not empty, is -v's "NAME:\t", put once the first header is
-/// taken. pass (-f, writing to standard output or testing) copies what is
-/// not a member through as it is, the input's start or what follows a
-/// member.
+/// taken. pass is NO_PASS, PASS or LIST_PASS.
 pub fn decode(
     mut r: flate.Input,
     out: fs.File,
     write: bool,
     name: str,
     verbose: bool,
-    pass: bool,
+    pass: int,
     marker: str,
 ) -> Report {
     var rep = Report {
@@ -195,7 +205,7 @@ fn read_members(
     write: bool,
     name: str,
     verbose: bool,
-    pass: bool,
+    pass: int,
     marker: str,
     mut rep: Report,
 ) {
@@ -209,8 +219,10 @@ fn read_members(
             return
         }
         if !more {
-            if first && pass {
+            if first && pass == PASS {
                 mark(mut rep, marker)
+            } else if first && pass == LIST_PASS {
+                note(mut rep, 1, true, "{name}: not in gzip format")
             } else if first {
                 ended(mut rep, name)
             }
@@ -222,10 +234,10 @@ fn read_members(
         if !more2 {
             // One byte left: passed on, a zero byte after a member, or a
             // member cut short; a lone zero byte is no member at all.
-            if pass {
+            if pass == PASS {
                 if first { mark(mut rep, marker) }
                 pass_through(mut r, out, write, [id1 as byte], mut rep, name)
-            } else if id1 == 0 && first {
+            } else if (pass == LIST_PASS || id1 == 0) && first {
                 note(mut rep, 1, true, "{name}: not in gzip format")
             } else if id1 == 0 {
                 if verbose {
@@ -252,7 +264,7 @@ fn read_members(
                     return
                 }
             }
-            if pass {
+            if pass == PASS {
                 if first { mark(mut rep, marker) }
                 pass_through(mut r, out, write, [id1 as byte, id2 as byte], mut rep, name)
             } else if first {
