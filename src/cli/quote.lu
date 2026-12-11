@@ -1,0 +1,90 @@
+// Names in messages, quoted as GNU gzip 1.15 quotes them (measured: every
+// byte value in a missing file's name, and where a single quote moves the
+// quoting to double quotes). A name of bytes that need nothing stays bare;
+// a name with a single quote and otherwise only bytes that are plain inside
+// double quotes is put in double quotes; anything else is put in single
+// quotes, a single quote inside written '\'' and a byte that is not
+// printable written in a $'...' part, as \n, \t and their kind or as three
+// octal digits. Every byte above 126 is such a byte: the result is ASCII.
+
+fn alnum(c: int) -> bool {
+    c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122
+}
+
+fn one_of(c: int, set: str) -> bool {
+    for v in set.bytes() {
+        if v as int == c { return true }
+    }
+    false
+}
+
+// A byte that needs no quoting; # and ~ only after the first.
+fn bare(c: int, first: bool) -> bool {
+    if alnum(c) || one_of(c, "%+,-./@]_{{}}") { return true }
+    !first && (c == 35 || c == 126)
+}
+
+// A byte that may sit in double quotes beside a single quote; # and ~ only
+// as the first.
+fn plain_in_double(c: int, first: bool) -> bool {
+    if alnum(c) || one_of(c, " %+,-./:@]_") { return true }
+    first && (c == 35 || c == 126)
+}
+
+fn escaped(c: int) -> str {
+    if c == 7 { return "\\a" }
+    if c == 8 { return "\\b" }
+    if c == 9 { return "\\t" }
+    if c == 10 { return "\\n" }
+    if c == 11 { return "\\v" }
+    if c == 12 { return "\\f" }
+    if c == 13 { return "\\r" }
+    "\\{c >> 6}{c >> 3 & 7}{c & 7}"
+}
+
+fn text_of(bytes: List[byte]) -> str {
+    str_from_utf8(bytes) else ""
+}
+
+/// name as GNU gzip 1.15 writes it in a message.
+pub fn quote(name: List[byte]) -> str {
+    if name.len == 0 { return "''" }
+    var all_bare = true
+    var has_quote = false
+    var double_ok = true
+    for i in 0..name.len {
+        let c = name[i] as int
+        if !bare(c, i == 0) { all_bare = false }
+        if c == 39 {
+            has_quote = true
+        } else if !plain_in_double(c, i == 0) {
+            double_ok = false
+        }
+    }
+    if all_bare { return text_of(name) }
+    if has_quote && double_ok { return "\"{text_of(name)}\"" }
+    var out = "'"
+    var in_escape = false
+    for v in name {
+        let c = v as int
+        if c >= 32 && c <= 126 {
+            if in_escape {
+                // Close the $'...' part and open a quoted one again.
+                out = "{out}''"
+                in_escape = false
+            }
+            if c == 39 {
+                out = "{out}'\\''"
+            } else {
+                out = "{out}{text_of([v])}"
+            }
+        } else {
+            if !in_escape {
+                out = "{out}'$'"
+                in_escape = true
+            }
+            out = "{out}{escaped(c)}"
+        }
+    }
+    "{out}'"
+}

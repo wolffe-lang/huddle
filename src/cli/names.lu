@@ -1,0 +1,40 @@
+// The names the program goes by. GNU gzip 1.15 (measured) prints argv[0]
+// as it was given at the head of its option errors (`./bin/mygz: invalid
+// option -- 'x'`) and the base name of argv[0] everywhere else, the `Try`
+// line included, after dropping one trailing ".exe" when something is left
+// of the base name before it. Its installed gunzip and zcat are scripts that
+// run `gzip -d` and `gzip -cd` by that name, so under those two names every
+// message, the option errors included, says gzip.
+
+/// name: the base name the program was run by (gunzip and zcat choose the
+/// mode); prog: what messages start with; option_prefix: what the option
+/// errors start with.
+pub struct Names {
+    name: str,
+    prog: str,
+    option_prefix: List[byte],
+}
+
+fn ends_exe(b: List[byte], base_at: int) -> bool {
+    if b.len - base_at <= 4 { return false }
+    let tail = ".exe".bytes()
+    for i in 0..4 {
+        if b[b.len - 4 + i] != tail[i] { return false }
+    }
+    true
+}
+
+/// The names for argv[0] as the program was given it.
+pub fn names(arg0: List[byte]) -> Names {
+    var base_at = 0
+    for i in 0..arg0.len {
+        if arg0[i] as int == 47 { base_at = i + 1 }
+    }
+    var given = copy arg0
+    if ends_exe(arg0, base_at) { given = arg0[0..arg0.len - 4] }
+    let name = str_from_utf8(given[base_at..given.len]) else "gzip"
+    if name == "gunzip" || name == "zcat" {
+        return Names { name: name, prog: "gzip", option_prefix: "gzip".bytes() }
+    }
+    Names { name: copy name, prog: name, option_prefix: given }
+}

@@ -1,0 +1,366 @@
+// The options, taken as GNU gzip 1.15 takes them (measured, never read):
+// a getopt_long reading of `-abcdfhHklLmMnNqrS:tvVZ123456789` and 26 long
+// names. Long names may be cut to any prefix that names one option; an exact
+// name wins. Options and operands may mix unless POSIXLY_CORRECT is set
+// (to anything), which ends the options at the first operand; `--` ends
+// them anywhere. Each option acts as it is read: help and version print at
+// once, and the checks on -b's operand, on -Z and on a / in -S's suffix stop
+// the program there. The other checks of the suffix, and the note on
+// --ascii, come after the last option.
+
+use std.env
+use std.fs
+
+/// What the command line asked for.
+pub struct Options {
+    stdout: bool,
+    decompress: bool,
+    test: bool,
+    list: bool,
+    keep: bool,
+    force: bool,
+    quiet: bool,
+    verbose: bool,
+    recursive: bool,
+    ascii: bool,
+    synchronous: bool,
+    presume_tty: bool,
+    rsyncable: bool,
+    level: int,
+    save_name: bool,
+    save_time: bool,
+    suffix: List[byte],
+    files: List[List[byte]],
+}
+
+/// Reading the command line ended well: go on with the options.
+pub const GO: int = 0
+
+/// Reading the command line ended in an error, printed: exit with status 1.
+pub const STOP: int = 1
+
+/// --help (or -h, -H) was read: print the help and exit 0.
+pub const HELP: int = 2
+
+/// --version (or -V, -L) was read: print the version and exit 0.
+pub const VERSION: int = 3
+
+/// The options read, and how reading them ended (GO, STOP, HELP, VERSION).
+pub struct Parsed {
+    opts: Options,
+    outcome: int,
+}
+
+// The long names in GNU gzip's table order (its ambiguity messages list
+// them so), the letter each one is, and whether it takes an argument. The
+// three with no letter are given ones of their own: P presume-input-tty,
+// Y synchronous, R rsyncable.
+fn long_table() -> List[str] {
+    [
+        "ascii",
+        "to-stdout",
+        "stdout",
+        "decompress",
+        "uncompress",
+        "force",
+        "help",
+        "keep",
+        "list",
+        "license",
+        "no-name",
+        "name",
+        "-presume-input-tty",
+        "quiet",
+        "silent",
+        "synchronous",
+        "recursive",
+        "suffix",
+        "test",
+        "verbose",
+        "version",
+        "fast",
+        "best",
+        "lzw",
+        "bits",
+        "rsyncable",
+    ]
+}
+
+fn long_letter(long: str) -> int {
+    let names = long_table()
+    let letters = "accddfhklLnNPqqYrStvV19ZbR".bytes()
+    for i in 0..names.len {
+        if names[i] == long { return letters[i] as int }
+    }
+    0
+}
+
+fn takes_argument(letter: int) -> bool {
+    letter == 83 || letter == 98
+}
+
+fn starts(a: List[byte], prefix: List[byte]) -> bool {
+    if prefix.len > a.len { return false }
+    for i in 0..prefix.len {
+        if a[i] != prefix[i] { return false }
+    }
+    true
+}
+
+/// The long names word may stand for: itself when it is one, else every
+/// name it begins, in table order.
+pub fn long_matches(word: List[byte]) -> List[str] {
+    var out = List[str]()
+    for n in long_table() {
+        let nb = n.bytes()
+        if nb.len == word.len && starts(nb, word) { return [copy n] }
+        if starts(nb, word) { (mut out).push(copy n) }
+    }
+    out
+}
+
+/// Whether s is ASCII digits only (or nothing), as -b's operand must be.
+pub fn digits(s: List[byte]) -> bool {
+    for v in s {
+        if v as int < 48 || v as int > 57 { return false }
+    }
+    true
+}
+
+fn join(parts: List[List[byte]]) -> List[byte] {
+    var out = List[byte]()
+    for p in parts {
+        for v in p { (mut out).push(v) }
+    }
+    out
+}
+
+// One line on standard error, as bytes: an option error may hold a byte
+// that is not UTF-8 (`invalid option -- '\303'`).
+fn say(line: List[byte]) {
+    var e = fs.stderr()
+    var all = copy line
+    (mut all).push(10 as byte)
+    fs.write_chunk(mut e, all) else |_| {}
+}
+
+fn try_help(n: Names) {
+    eprint("Try `{n.prog} --help' for more information.")
+}
+
+// An option error: argv[0] as given, the text, then the Try line.
+fn option_error(n: Names, text: List[byte]) -> int {
+    say(join([copy n.option_prefix, ": ".bytes(), text]))
+    try_help(n)
+    STOP
+}
+
+fn defaults(n: Names) -> Options {
+    Options {
+        stdout: n.name == "zcat",
+        decompress: n.name == "gunzip" || n.name == "zcat",
+        test: false,
+        list: false,
+        keep: false,
+        force: false,
+        quiet: false,
+        verbose: false,
+        recursive: false,
+        ascii: false,
+        synchronous: false,
+        presume_tty: false,
+        rsyncable: false,
+        level: 6,
+        save_name: true,
+        save_time: true,
+        suffix: ".gz".bytes(),
+        files: List[List[byte]](),
+    }
+}
+
+// One option, as it is read; the outcome it leaves.
+fn apply(mut o: Options, letter: int, value: List[byte], n: Names) -> int {
+    if letter == 97 {
+        o.ascii = true
+    } else if letter == 98 {
+        if !digits(value) {
+            eprint("{n.prog}: -b operand is not an integer")
+            try_help(n)
+            return STOP
+        }
+    } else if letter == 99 {
+        o.stdout = true
+    } else if letter == 100 {
+        o.decompress = true
+    } else if letter == 102 {
+        o.force = true
+    } else if letter == 104 || letter == 72 {
+        return HELP
+    } else if letter == 107 {
+        o.keep = true
+    } else if letter == 108 {
+        o.list = true
+    } else if letter == 76 || letter == 86 {
+        return VERSION
+    } else if letter == 109 {
+        o.save_time = false
+    } else if letter == 77 {
+        o.save_time = true
+    } else if letter == 110 {
+        o.save_name = false
+        o.save_time = false
+    } else if letter == 78 {
+        o.save_name = true
+        o.save_time = true
+    } else if letter == 113 {
+        o.quiet = true
+        o.verbose = false
+    } else if letter == 114 {
+        o.recursive = true
+    } else if letter == 83 {
+        for v in value {
+            if v as int == 47 {
+                eprint("{n.prog}: suffix contains '/'")
+                return STOP
+            }
+        }
+        o.suffix = copy value
+    } else if letter == 116 {
+        o.test = true
+    } else if letter == 118 {
+        o.verbose = true
+        o.quiet = false
+    } else if letter == 90 {
+        eprint("{n.prog}: -Z not supported in this version")
+        try_help(n)
+        return STOP
+    } else if letter >= 49 && letter <= 57 {
+        o.level = letter - 48
+    } else if letter == 80 {
+        o.presume_tty = true
+    } else if letter == 89 {
+        o.synchronous = true
+    } else if letter == 82 {
+        o.rsyncable = true
+    }
+    GO
+}
+
+fn short_letter(c: int) -> bool {
+    for v in "abcdfhHklLmMnNqrStvVZ123456789".bytes() {
+        if v as int == c { return true }
+    }
+    false
+}
+
+/// Read the command line (args without argv[0]) for the program named n;
+/// errors, help and version end it as GNU gzip's do.
+pub fn parse(args: List[List[byte]], n: Names) -> Parsed {
+    var o = defaults(n)
+    let posix = env.has("POSIXLY_CORRECT")
+    var operands_only = false
+    var i = 0
+    while i < args.len {
+        let a = copy args[i]
+        i += 1
+        if operands_only || a.len < 2 || a[0] as int != 45 {
+            (mut o.files).push(a)
+            if posix { operands_only = true }
+            continue
+        }
+        if a.len == 2 && a[1] as int == 45 {
+            operands_only = true
+            continue
+        }
+        if a[1] as int == 45 {
+            var eq = -1
+            for k in 2..a.len {
+                if eq < 0 && a[k] as int == 61 { eq = k }
+            }
+            let stop = if eq >= 0 then eq else a.len
+            let found = long_matches(a[2..stop])
+            if found.len == 0 {
+                return Parsed {
+                    opts: o,
+                    outcome: option_error(
+                        n,
+                        join(["unrecognized option '".bytes(), a, "'".bytes()]),
+                    ),
+                }
+            }
+            var same = true
+            for f in found {
+                if long_letter(f) != long_letter(found[0]) { same = false }
+            }
+            if !same {
+                var list = List[byte]()
+                for f in found {
+                    for v in " '--{f}'".bytes() { (mut list).push(v) }
+                }
+                let text = join(
+                    ["option '".bytes(), a, "' is ambiguous; possibilities:".bytes(), list],
+                )
+                return Parsed { opts: o, outcome: option_error(n, text) }
+            }
+            let long = copy found[0]
+            let letter = long_letter(long)
+            var value = List[byte]()
+            if eq >= 0 {
+                if !takes_argument(letter) {
+                    let text = "option '--{long}' doesn't allow an argument".bytes()
+                    return Parsed { opts: o, outcome: option_error(n, text) }
+                }
+                value = a[eq + 1..a.len]
+            } else if takes_argument(letter) {
+                if i >= args.len {
+                    let text = "option '--{long}' requires an argument".bytes()
+                    return Parsed { opts: o, outcome: option_error(n, text) }
+                }
+                value = copy args[i]
+                i += 1
+            }
+            let outcome = apply(mut o, letter, value, n)
+            if outcome != GO { return Parsed { opts: o, outcome: outcome } }
+            continue
+        }
+        var k = 1
+        while k < a.len {
+            let c = a[k] as int
+            k += 1
+            if !short_letter(c) {
+                let text = join(["invalid option -- '".bytes(), [c as byte], "'".bytes()])
+                return Parsed { opts: o, outcome: option_error(n, text) }
+            }
+            var value = List[byte]()
+            if takes_argument(c) {
+                if k < a.len {
+                    value = a[k..a.len]
+                } else if i < args.len {
+                    value = copy args[i]
+                    i += 1
+                } else {
+                    let text = join(
+                        ["option requires an argument -- '".bytes(), [c as byte], "'".bytes()],
+                    )
+                    return Parsed { opts: o, outcome: option_error(n, text) }
+                }
+                k = a.len
+            }
+            let outcome = apply(mut o, c, value, n)
+            if outcome != GO { return Parsed { opts: o, outcome: outcome } }
+        }
+    }
+    Parsed { opts: o, outcome: GO }
+}
+
+/// After the last option: the note on --ascii (unless -q), then the
+/// suffix's own checks, as GNU gzip makes them. STOP when the suffix is
+/// refused.
+pub fn settle(o: Options, n: Names) -> int {
+    if o.ascii && !o.quiet { eprint("{n.prog}: option --ascii ignored on this system") }
+    if o.suffix.len == 0 || o.suffix.len > 30 {
+        eprint("{n.prog}: {quote(o.suffix)}: invalid suffix")
+        return STOP
+    }
+    GO
+}
