@@ -6,9 +6,11 @@
 //! by name.
 
 use std.env
+use std.fmt
 use std.fs
 use std.io
 use std.process
+use std.time
 use cli
 use flate
 use gz
@@ -34,6 +36,7 @@ fn help_text(prog: str) {
     print("                    with other links")
     print("  -h, --help        print this help")
     print("  -k, --keep        keep the input files")
+    print("  -l, --list        list each compressed file's sizes, ratio and name")
     print("  -n, --no-name     compressing, save no name or time; decompressing,")
     print("                    restore neither (the default)")
     print("  -N, --name        compressing, save the name and time (the default);")
@@ -51,8 +54,8 @@ fn help_text(prog: str) {
     print("")
     print("With no FILE, or when FILE is -, read standard input. Levels,")
     print("--fast, --best and --synchronous may also be given in GZIP.")
-    print("Not yet: -l (--list), --rsyncable, and reading")
-    print("compress, pack, LZH and zip data.")
+    print("Not yet: --rsyncable, and reading compress, pack, LZH and zip")
+    print("data.")
 }
 
 // 1 if either is an error, else 2 if either is a warning, else 0.
@@ -76,9 +79,19 @@ fn show(prog: str, rep: gz.Report, quiet: bool) {
     }
 }
 
-// stop is set when the input's error ends the whole run (GNU gzip leaves the
-// operands after an unexpected end of input or a format violation alone).
-fn decompress_stdin(prog: str, o: cli.Options, mut stop: bool) -> int {
+// What the operands so far came to: whether an input's error ended the
+// whole run (GNU gzip leaves the operands after an unexpected end of input
+// or a format violation alone), and for -l what has been listed, for the
+// header, the totals row and the totals line a failed file prints.
+struct Run {
+    stop: bool,
+    rows: int,
+    comp: int,
+    made: int,
+    overhead: int,
+}
+
+fn decompress_stdin(prog: str, o: cli.Options, mut run: Run) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
         if !o.quiet {
@@ -90,11 +103,12 @@ fn decompress_stdin(prog: str, o: cli.Options, mut stop: bool) -> int {
         return 1
     }
     var input = flate.input_file(fs.stdin(), 65536)
+    if o.list { return list_input(prog, o, mut input, "stdin", "stdout", 0, mut run) }
     let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose, o.force, "")
     show(prog, rep, o.quiet)
     // -v: a test says OK; decompressing standard input says nothing more.
     if o.verbose && o.test && rep.status != 1 { io.write_err(" OK\n") }
-    stop = rep.fatal
+    run.stop = rep.fatal
     rep.status
 }
 
@@ -279,7 +293,7 @@ fn walk(
     dir: str,
     compress: bool,
     mut read_one: bool,
-    mut stop: bool,
+    mut run: Run,
 ) -> int {
     let list = fs.entries(dir) else |_| { return open_error(prog, dir) }
     let b = dir.bytes()
@@ -303,26 +317,20 @@ fn walk(
         let child = "{dir}{joint}{name}"
         var s = 0
         if compress {
-            s = compress_file(prog, o, child, mut read_one, mut stop)
+            s = compress_file(prog, o, child, mut read_one, mut run)
         } else {
-            s = decompress_file(prog, o, child, mut read_one, mut stop)
+            s = decompress_file(prog, o, child, mut read_one, mut run)
         }
         status = combine(status, s)
-        if stop { break }
+        if run.stop { break }
     }
     status
 }
 
-fn decompress_file(
-    prog: str,
-    o: cli.Options,
-    given: str,
-    mut read_one: bool,
-    mut stop: bool,
-) -> int {
+fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mut run: Run) -> int {
     var path = given
     if !present(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
-    let to_file = !o.stdout && !o.test
+    let to_file = !o.stdout && !o.test && !o.list
     var f = open_input(path, !to_file || o.force) else |_| { return open_error(prog, path) }
     let info = fs.fstat_record(mut f) else |_| {
         let failed = open_error(prog, path)
@@ -332,8 +340,16 @@ fn decompress_file(
     let verdict = admit(prog, o, path, info, to_file)
     if verdict != GO_ON {
         fs.close(take f) else |_| {}
-        if verdict == WALK { return walk(prog, o, path, false, mut read_one, mut stop) }
+        if verdict == WALK { return walk(prog, o, path, false, mut read_one, mut run) }
         return verdict
+    }
+    if o.list {
+        var input = flate.input_file(f, 65536)
+        var plain = plain_name(path, o)
+        if plain == "" { plain = copy path }
+        let s = list_input(prog, o, mut input, path, shown(plain), info.mtime_s, mut run)
+        fs.close(take f) else |_| {}
+        return s
     }
     if !to_file {
         var input = flate.input_file(f, 65536)
@@ -351,7 +367,7 @@ fn decompress_file(
                 io.write_err("{ratio} -- replaced with stdout\n")
             }
         }
-        stop = rep.fatal
+        run.stop = rep.fatal
         return rep.status
     }
     var out = plain_name(path, o)
@@ -406,7 +422,7 @@ fn decompress_file(
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
     show(prog, rep, o.quiet)
-    stop = rep.fatal
+    run.stop = rep.fatal
     if rep.status == 1 {
         fs.remove(out) else |_| {}
         return 1
@@ -528,7 +544,7 @@ fn deflate_ratio(size: int, member: int, origin: gz.Origin) -> str {
     gz.ratio(size, member - header - 8)
 }
 
-fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut stop: bool) -> int {
+fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut run: Run) -> int {
     var f = open_input(path, o.stdout || o.force) else |_| { return open_error(prog, path) }
     let info = fs.fstat_record(mut f) else |_| {
         let failed = open_error(prog, path)
@@ -538,7 +554,7 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut s
     let verdict = admit(prog, o, path, info, !o.stdout)
     if verdict != GO_ON {
         fs.close(take f) else |_| {}
-        if verdict == WALK { return walk(prog, o, path, true, mut read_one, mut stop) }
+        if verdict == WALK { return walk(prog, o, path, true, mut read_one, mut run) }
         return verdict
     }
     if !o.stdout && !o.force {
@@ -633,6 +649,92 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut s
     status
 }
 
+fn column(n: int) -> str {
+    fmt.pad_left("{n}", 19)
+}
+
+fn hex8(v: int) -> str {
+    let digits = "0123456789abcdef".bytes()
+    var out = List[byte]()
+    for i in 0..8 { (mut out).push(digits[v >> 28 - 4 * i & 15]) }
+    str_from_utf8(out) else "????????"
+}
+
+// A time as -lv shows it, in local time ("Nov 14 22:13"); UTC when the
+// zone cannot be read.
+fn list_date(seconds: int) -> str {
+    let l = time.local(seconds) else |_| { time.local_in("UTC0", seconds) else |_| { return "" } }
+    time.format(l, "%b %e %H:%M") else ""
+}
+
+fn list_header(o: cli.Options) {
+    if o.verbose {
+        print(
+            "method  crc     date  time           compressed        uncompressed  ratio uncompressed_name",
+        )
+    } else {
+        print("         compressed        uncompressed  ratio uncompressed_name")
+    }
+}
+
+// The totals row; under -q (where GNU gzip still prints the one a failed
+// file asks for) only its ratio and name.
+fn list_totals(o: cli.Options, run: Run) {
+    let ratio = gz.ratio(run.made, run.comp - run.overhead)
+    if o.quiet {
+        print("{ratio} (totals)")
+    } else if o.verbose {
+        print("                            {column(run.comp)} {column(run.made)} {ratio} (totals)")
+    } else {
+        print("{column(run.comp)} {column(run.made)} {ratio} (totals)")
+    }
+}
+
+// -l on one open input: decode it all (-l reads every member), then print
+// its row, or, when it failed after its first header was taken and
+// something is listed already, the totals so far. name is the output name
+// as the row shows it; -N shows the first member's stored name instead (its
+// last part, as decompressing would take it) and -N and -M its time.
+fn list_input(
+    prog: str,
+    o: cli.Options,
+    mut input: flate.Input,
+    label: str,
+    name: str,
+    file_time: int,
+    mut run: Run,
+) -> int {
+    let rep = gz.decode(mut input, fs.stdout(), false, label, o.verbose, false, "")
+    show(prog, rep, o.quiet)
+    if rep.fatal {
+        run.stop = true
+        return rep.status
+    }
+    if rep.status == 1 {
+        if rep.late {
+            run.overhead = if rep.beyond then 0 else rep.overhead
+            if run.rows > 0 && run.made > 0 { list_totals(o, run) }
+        }
+        return rep.status
+    }
+    if run.rows == 0 && !o.quiet { list_header(o) }
+    var row_name = copy name
+    if cli.keeps_name(o, false) && rep.named { row_name = cli.quote(last_component(rep.fname)) }
+    let ratio = gz.ratio(rep.made, gz.compressed_bytes(rep))
+    let row = "{column(rep.consumed)} {column(rep.made)} {ratio} {row_name}"
+    if o.verbose {
+        let stamp = if cli.keeps_time(o, false) && rep.mtime != 0 then rep.mtime else file_time
+        print("defla {hex8(rep.crc)} {list_date(stamp)} {row}")
+    } else {
+        print(row)
+    }
+    run.rows += 1
+    run.comp += rep.consumed
+    run.made += rep.made
+    run.overhead = if rep.beyond then 0 else rep.overhead
+    rep.status
+}
+
 fn same(a: List[byte], s: str) -> bool {
     let b = s.bytes()
     if a.len != b.len { return false }
@@ -684,12 +786,7 @@ fn main() {
         process.exit(1)
         return
     }
-    if o.list {
-        eprint("{prog}: option --list is not supported yet")
-        process.exit(1)
-        return
-    }
-    let compress = !o.decompress && !o.test
+    let compress = !o.decompress && !o.test && !o.list
     var files = List[str]()
     var status = 0
     for given in o.files {
@@ -709,22 +806,26 @@ fn main() {
     }
     if o.files.len == 0 { files = ["-"] }
     var read_one = false
-    var stop = false
+    var run = Run { stop: false, rows: 0, comp: 0, made: 0, overhead: 0 }
     for f in files {
         var s = 0
         if compress {
             if f == "-" {
                 s = compress_stdin(prog, o, read_one)
             } else {
-                s = compress_file(prog, o, f, mut read_one, mut stop)
+                s = compress_file(prog, o, f, mut read_one, mut run)
             }
         } else if f == "-" {
-            s = decompress_stdin(prog, o, mut stop)
+            s = decompress_stdin(prog, o, mut run)
         } else {
-            s = decompress_file(prog, o, f, mut read_one, mut stop)
+            s = decompress_file(prog, o, f, mut read_one, mut run)
         }
         status = combine(status, s)
-        if stop { break }
+        if run.stop { break }
+    }
+    // -l's totals: for more than one operand, when something was listed.
+    if o.list && !run.stop && !o.quiet && o.files.len > 1 && run.rows > 0 && run.made > 0 {
+        list_totals(o, run)
     }
     process.exit(status)
 }
