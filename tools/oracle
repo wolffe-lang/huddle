@@ -742,9 +742,89 @@ def output_cases():
     return out
 
 
+def suffix_cases():
+    """sfx-*: suffixes. Decompression removes .gz, -gz, .z and _z (any case;
+    .Z among them) and makes .tgz and .taz .tar; -S adds one more and the
+    rest still count; gunzip NAME finds NAME with a suffix; anything else is
+    an unknown suffix. Compressing what already has a suffix leaves it, at
+    status 0. -S's own checks: empty, 31 bytes or more, a slash."""
+    text = OPT_TEXT
+    member = gnu_member(text, 6, 'a')
+    out = []
+
+    def row(name, argv, setup, program='gunzip', **kw):
+        out.append(Case('sfx-' + name, [program] + argv, setup, **kw))
+
+    def one(name):
+        return make(file(name, member))
+
+    for name in ('x.gz', 'x.GZ', 'x.Gz', 'x-gz', 'x-GZ', 'x.z', 'x.Z', 'x_z', 'x_Z', 'x.tgz', 'x.TGZ', 'x.taz',
+                 'x.TaZ', 'x.tar.gz', 'x.gz.gz', 'x..gz', 'dir.gz/x.gz', 'x.gzz', 'x.foo', 'x', 'xgz', 'x.g',
+                 'x.tz', '.gz', '_z', 'x.zz'):
+        row('d-' + name.replace('/', '-'), [name], one(name))
+    for name in ('x.gz', 'x.GZ', 'x-gz', 'x.z', 'x.Z', 'x_z', 'x.tgz', 'x.taz', 'x.TAZ', 'x.foo', 'x.gzz'):
+        row('c-' + name, [name], make(file(name, text)), program='gzip', compressed=True)
+    row('c-already-q', ['-q', 'x.gz'], make(file('x.gz', text)), program='gzip', compressed=True)
+    row('c-already-f', ['-f', 'x.gz'], make(file('x.gz', text)), program='gzip', compressed=True)
+    row('c-already-c', ['-c', 'x.gz'], make(file('x.gz', text)), program='gzip', compressed=True)
+    row('c-already-k', ['-k', 'x.gz'], make(file('x.gz', text)), program='gzip', compressed=True)
+    row('c-already-two', ['x.gz', 'y'], make(file('x.gz', text), file('y', text)), program='gzip', compressed=True)
+    row('c-already-space', ['a b.gz'], make(file('a b.gz', text)), program='gzip', compressed=True)
+    row('c-S-already', ['-S', '.zz', 'x.zz'], make(file('x.zz', text)), program='gzip', compressed=True)
+    row('c-S-upper', ['-S', '.zz', 'x.ZZ'], make(file('x.ZZ', text)), program='gzip', compressed=True)
+    row('c-S-builtin-still', ['-S', '.zz', 'x.gz'], make(file('x.gz', text)), program='gzip', compressed=True)
+    row('c-S-names-output', ['-S', '.zz', 'a'], make(file('a', text)), program='gzip', compressed=True)
+    row('c-S-no-dot', ['-S', 'zz', 'a'], make(file('a', text)), program='gzip', compressed=True)
+    row('c-S-space', ['-S', ' z', 'a z'], make(file('a z', text)), program='gzip', compressed=True)
+    row('c-S-gz', ['-S', '.gz', 'a'], make(file('a', text)), program='gzip', compressed=True)
+    row('d-S', ['-S', '.foo', 'x.foo'], one('x.foo'))
+    row('d-S-upper', ['-S', '.foo', 'x.FOO'], one('x.FOO'))
+    row('d-S-builtin-still', ['-S', '.foo', 'x.gz'], one('x.gz'))
+    row('d-S-no-dot', ['-S', 'q', 'x.q'], one('x.q'))
+    row('d-S-tgz', ['-S', '.q', 'x.tgz'], one('x.tgz'))
+    row('d-S-whole-name', ['-S', 'x.foo', 'x.foo'], one('x.foo'))
+    row('d-S-long', ['-S', '.' + 'q' * 29, 'x.' + 'q' * 29], one('x.' + 'q' * 29))
+    # Finding NAME with a suffix when NAME itself is not there.
+    row('find-gz', ['x'], one('x.gz'))
+    row('find-z', ['x'], one('x.z'))
+    row('find-Z', ['x'], one('x.Z'))
+    row('find-dash-gz', ['x'], one('x-gz'))
+    row('find-underscore-z', ['x'], one('x_z'))
+    row('find-tgz', ['x'], one('x.tgz'))
+    row('find-upper-gz', ['x'], one('x.GZ'))
+    row('find-both', ['x'], make(file('x.gz', member), file('x.z', gnu_member(b'other\n', 6, 'x'))))
+    row('find-plain-wins', ['x'], make(file('x', b'plain'), file('x.gz', member)))
+    row('find-S', ['-S', '.q', 'x'], one('x.q'))
+    row('find-zcat', ['x'], one('x.gz'), program='zcat')
+    row('find-c', ['-c', 'x'], one('x.gz'))
+    row('find-t', ['-t', 'x'], one('x.gz'), program='gzip')
+    row('missing', ['nofile'], None)
+    row('missing-zcat', ['nofile'], None, program='zcat')
+    row('missing-gz', ['nofile.gz'], None)
+    row('missing-S', ['-S', '.q', 'nofile'], None)
+    row('missing-two', ['nofile', 'other'], None)
+    row('unknown-q', ['-q', 'x.foo'], one('x.foo'))
+    row('unknown-c', ['-c', 'x.foo'], one('x.foo'))
+    row('unknown-t', ['-t', 'x.foo'], one('x.foo'), program='gzip')
+    row('unknown-space', ['a b'], one('a b'))
+    row('unknown-then-good', ['x.foo', 'y.gz'], make(file('x.foo', member), file('y.gz', member)))
+    row('unknown-f', ['-f', 'x.foo'], one('x.foo'))
+    # -S's own checks, decided after the options (a slash at once).
+    for name, value in (('empty', ''), ('long-31', '.' + 'z' * 30), ('long-30', '.' + 'z' * 29),
+                        ('slash', '/z'), ('slash-end', 'z/'), ('slash-long', '/' + 'z' * 40), ('long-space', 'a' * 31 + ' b'),
+                        ('quote-long', "'" * 31)):
+        row('S-' + name, ['-S', value, '-c', 'a'], make(file('a', text)), program='gzip', compressed=True)
+    row('S-empty-d', ['-S', '', 'x.gz'], one('x.gz'))
+    row('S-empty-then-good', ['-S', '', '-S', '.q', '-c', 'a'], make(file('a', text)), program='gzip',
+        compressed=True)
+    row('S-slash-then-good', ['-S', '/x', '-S', '.q', '-c', 'a'], make(file('a', text)), program='gzip')
+    row('S-empty-q', ['-q', '-S', '', '-c', 'a'], make(file('a', text)), program='gzip')
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
-            name_cases() + env_cases() + header_cases() + output_cases())
+            name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
