@@ -262,9 +262,10 @@ def run(case, side, bindir):
         case.setup(work)
     env = {'PATH': '%s:/usr/bin:/bin' % bindir, 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh',
            'HOME': str(home), 'TMPDIR': str(home)}
-    argv = [str(bindir / case.argv[0]) if case.argv[0] in NAMES else case.argv[0]] + case.argv[1:]
+    # The program is found as a shell finds it, by its name through PATH, so
+    # its argv[0] is that name: GNU gzip's option errors print argv[0] as given.
     try:
-        done = subprocess.run(argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        done = subprocess.run(case.argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               env=env, timeout=case.timeout)
         status, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as expired:
@@ -445,7 +446,7 @@ def main():
         return 0
     if args.self_test:
         cases = self_test_cases()
-        failed = compare(cases, GNU_BIN, programs('gnu2', None), 'gnu2')
+        failed = compare(cases, programs('gnu', None), programs('gnu2', None), 'gnu2')
         if failed:
             print('FAIL harness-self-test %d of %d cases' % (failed, len(cases)))
             return 1
@@ -459,7 +460,7 @@ def main():
     if (args.only is not None or args.prefix is not None) and not cases:
         print('FAIL oracle: no case named %s' % (args.only or args.prefix + '*'))
         return 1
-    failed = compare(cases, GNU_BIN, programs('huddle', args.bin), 'huddle')
+    failed = compare(cases, programs('gnu', None), programs('huddle', args.bin), 'huddle')
     if failed:
         print('FAIL oracle %d of %d cases' % (failed, len(cases)))
         return 1
