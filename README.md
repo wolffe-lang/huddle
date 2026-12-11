@@ -28,9 +28,10 @@ is made and read back in a few MiB. Each level's match search comes from a
 measured sweep: the fastest setting tried whose output on every sweep input
 stays within the size bound below, and no larger in total than GNU gzip's
 at the same level. The sweep's inputs were the comparison corpus, part of
-the speed corpus, the pinned toolchain's standard library sources and a
-slice of its compiler binary. GNU gzip reads every member huddle writes
-back to the input, with header and trailer bytes equal to its own.
+the speed corpus, and the standard library sources and a slice of the
+compiler binary from the pinned toolchain's macOS archive; its record is
+`tools/sweep-record.jsonl`. GNU gzip reads every member huddle writes back
+to the input, with header and trailer bytes equal to its own.
 
 Listings (`-l`), `-v`'s report, `-r`, `-S` and the other options are not
 there yet: each is refused by name, with status 1.
@@ -103,6 +104,19 @@ performance target. `tools/memory` compresses 4 GiB and one byte of zeros
 through a pipe and decompresses the member through another, and holds
 huddle's peak resident size under 32 MiB each way; it runs in the full tier
 (`tools/gate --host linux --tier full`).
+`tools/sweep check` (the gate's `sweep-table` leaf, on both hosts) rebuilds
+the sweep's 21 inputs, refusing any whose SHA-256 differs from
+`tools/sweep-inputs.json`, and requires the committed levels to stay within
+the size bound on each input and no larger in total than GNU gzip's at each
+level; on Linux GNU gzip's sizes are measured again and must equal the
+record's. Two of the inputs come from the compiler's macOS release archive,
+which `tools/sweep stage` fetches by its digest on every host and only
+reads. `tools/sweep run` repeats the sweep on the host it runs on and
+`tools/sweep select` applies the rule the levels were chosen by; the sweep
+tier, dispatched by hand (`workflow_dispatch` with `tier: sweep`), runs both
+after the Linux gate and prints where this host's choice differs from the
+record's. CPU time is the host's own, so that difference is an observation,
+never a verdict.
 `tools/oracle --only NAME` (or `--prefix TEXT`) runs one comparison case (or
 those whose names start so); compressed output is compared by rule, as
 described above, and the size rows print each level's totals. `tools/probe` records GNU
