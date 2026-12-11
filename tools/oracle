@@ -31,7 +31,11 @@ standard input, -t) at levels 1, 6 and 9, from standard input and from a
 named file; bad-isize-* hold the length error; rt-* compress the corpus at
 every level in place and with -c (and with -k, from standard input, -n and
 -N at level 6), plus the messages around compressing; size-* hold the size
-bound. The self-test runs GNU gzip against itself under a second set of
+bound. The command's rows: opt-* (options), name-* (program names), env-*
+(GZIP), hdr-* (headers written), out-* (files left behind), sfx-*
+(suffixes), kind-* (links, directories and special files), tty-*
+(terminals), status-* (one status for many operands), notyet-* and
+blocked-687-* (huddle's refusals by name) and root-owner-* (as root). The self-test runs GNU gzip against itself under a second set of
 names, where every row must agree, and against a deliberately skewed gzip,
 where each feature's row must see the difference it makes.
 
