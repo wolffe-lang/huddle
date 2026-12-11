@@ -277,14 +277,17 @@ def put(directory, name, data, mtime=T0, mode=0o644):
     return path
 
 
-def tree(directory, keep_gz=False):
+def tree(directory, keep_gz=False, skip=()):
     """Everything under directory that a comparison looks at; with keep_gz,
-    the bytes of each file ending in .gz instead of its size and digest."""
+    the bytes of each file ending in .gz instead of its size and digest. The
+    paths in skip (links the harness made to a side's program) are left out."""
     out = {}
     for root, dirs, files in os.walk(directory):
         dirs.sort()
         for name in sorted(dirs + files):
             path = pathlib.Path(root) / name
+            if str(path.relative_to(directory)) in skip:
+                continue
             st = os.lstat(path)
             entry = {'mode': '%o' % st.st_mode}
             # A directory's time is when the run touched it, never compared.
@@ -331,6 +334,9 @@ def run(case, side, bindir):
     home.mkdir()
     if case.setup:
         case.setup(work)
+    for path, name in case.links:
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).symlink_to(bindir / name)
     env = {'PATH': '%s:/usr/bin:/bin' % bindir, 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh',
            'HOME': str(home), 'TMPDIR': str(home)}
     env.update(case.env)
@@ -344,7 +350,8 @@ def run(case, side, bindir):
         status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
     except OSError as error:
         status, out, err = 'cannot run: %s' % error.strerror, b'', b''
-    return {'status': status, 'stdout': out, 'stderr': err, 'tree': tree(work, case.compressed)}
+    return {'status': status, 'stdout': out, 'stderr': err,
+            'tree': tree(work, case.compressed, {path for path, _ in case.links})}
 
 
 def members(data):
