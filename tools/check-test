@@ -16,6 +16,9 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 REQUIRED = {
+    'cli_test': ['cli-quote-bare', 'cli-quote-empty', 'cli-quote-double', 'cli-quote-single', 'cli-quote-escapes',
+                 'cli-names-exe', 'cli-names-scripts', 'cli-long-exact', 'cli-long-abbrev', 'cli-long-ambiguous',
+                 'cli-digits'],
     'crc32_test': ['crc32-empty', 'crc32-check-value', 'crc32-gnu-trailers', 'crc32-split', 'crc32-high-bytes'],
     'deflate_test': ['deflate-round-trip', 'deflate-chunks', 'deflate-count', 'deflate-window', 'deflate-stored',
                      'deflate-long-run', 'deflate-empty'],

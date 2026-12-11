@@ -1,0 +1,112 @@
+//! member: false
+//! Unit rows for the command line: names quoted the way GNU gzip 1.15
+//! quotes them in its messages, the program's names (argv[0] as given for
+//! option errors, a trailing .exe dropped, gunzip and zcat speaking as
+//! gzip), and how a long option's name is found from a prefix.
+
+use cli
+
+fn b(s: str) -> List[byte] {
+    s.bytes()
+}
+
+fn same(x: List[byte], y: List[byte]) -> bool {
+    if x.len != y.len { return false }
+    for i in 0..x.len {
+        if x[i] != y[i] { return false }
+    }
+    true
+}
+
+fn names_are(got: List[str], want: List[str]) -> bool {
+    if got.len != want.len { return false }
+    for i in 0..got.len {
+        if got[i] != want[i] { return false }
+    }
+    true
+}
+
+fn with(prefix: str, v: int, suffix: str) -> List[byte] {
+    var out = b(prefix)
+    (mut out).push(v as byte)
+    for x in b(suffix) { (mut out).push(x) }
+    out
+}
+
+fn main() {
+    // Bytes GNU gzip leaves bare; # and ~ only after the first byte.
+    assert(cli.quote(b("a.txt")) == "a.txt")
+    assert(cli.quote(b("x,y%z+1-2_3@4{{5}}6]7")) == "x,y%z+1-2_3@4{{5}}6]7")
+    assert(cli.quote(b("a#~")) == "a#~")
+    assert(cli.quote(b("dir/sub/a.gz")) == "dir/sub/a.gz")
+    print("PASS cli-quote-bare")
+    assert(cli.quote(List[byte]()) == "''")
+    assert(cli.quote(b("~a")) == "'~a'")
+    assert(cli.quote(b("#a")) == "'#a'")
+    print("PASS cli-quote-empty")
+    // A single quote and nothing that needs more: double quotes.
+    assert(cli.quote(b("a'b")) == "\"a'b\"")
+    assert(cli.quote(b("it's here")) == "\"it's here\"")
+    assert(cli.quote(b("~'")) == "\"~'\"")
+    assert(cli.quote(b("a:b'")) == "\"a:b'\"")
+    print("PASS cli-quote-double")
+    assert(cli.quote(b("a b")) == "'a b'")
+    assert(cli.quote(b("a=b")) == "'a=b'")
+    assert(cli.quote(b("a'{{b")) == "'a'\\''{{b'")
+    assert(cli.quote(b("a'~")) == "'a'\\''~'")
+    assert(cli.quote(b("a'$b")) == "'a'\\''$b'")
+    print("PASS cli-quote-single")
+    assert(cli.quote(with("a", 10, "b")) == "'a'$'\\n''b'")
+    assert(cli.quote(with("a", 1, "b")) == "'a'$'\\001''b'")
+    assert(cli.quote(with("", 127, "")) == "''$'\\177'")
+    assert(cli.quote(with("caf", 233, ".txt")) == "'caf'$'\\351''.txt'")
+    var utf8 = b("caf")
+    (mut utf8).push(195 as byte)
+    (mut utf8).push(169 as byte)
+    assert(cli.quote(utf8) == "'caf'$'\\303\\251'")
+    assert(cli.quote(with("it's ", 233, "")) == "'it'\\''s '$'\\351'")
+    assert(cli.quote(with("a'", 1, "b")) == "'a'\\'''$'\\001''b'")
+    assert(cli.quote(with("", 7, "")) == "''$'\\a'")
+    print("PASS cli-quote-escapes")
+    // argv[0] as given for option errors; the base name for the rest.
+    let p = cli.names(b("./bin/mygz"))
+    assert(p.prog == "mygz")
+    assert(same(p.option_prefix, b("./bin/mygz")))
+    let e = cli.names(b("bin/gzip.exe"))
+    assert(e.prog == "gzip" && same(e.option_prefix, b("bin/gzip")))
+    let t = cli.names(b("x.exe.exe"))
+    assert(t.prog == "x.exe" && same(t.option_prefix, b("x.exe")))
+    let o = cli.names(b("bin/.exe"))
+    assert(o.prog == ".exe" && same(o.option_prefix, b("bin/.exe")))
+    let u = cli.names(b("x.EXE"))
+    assert(u.prog == "x.EXE")
+    print("PASS cli-names-exe")
+    let g = cli.names(b("/usr/bin/gunzip"))
+    assert(g.name == "gunzip" && g.prog == "gzip" && same(g.option_prefix, b("gzip")))
+    let z = cli.names(b("zcat"))
+    assert(z.name == "zcat" && z.prog == "gzip")
+    print("PASS cli-names-scripts")
+    // Long names: an exact name wins, a unique prefix names one option,
+    // and several in the table's order otherwise.
+    assert(names_are(cli.long_matches(b("name")), ["name"]))
+    assert(names_are(cli.long_matches(b("std")), ["stdout"]))
+    assert(names_are(cli.long_matches(b("-")), ["-presume-input-tty"]))
+    print("PASS cli-long-exact")
+    assert(names_are(cli.long_matches(b("un")), ["uncompress"]))
+    assert(names_are(cli.long_matches(b("lic")), ["license"]))
+    print("PASS cli-long-abbrev")
+    assert(names_are(cli.long_matches(b("s")), ["stdout", "silent", "synchronous", "suffix"]))
+    assert(names_are(cli.long_matches(b("b")), ["best", "bits"]))
+    assert(cli.long_matches(List[byte]()).len == 26)
+    assert(cli.long_matches(b("frob")).len == 0)
+    print("PASS cli-long-ambiguous")
+    // -b takes ASCII digits only, and nothing at all.
+    assert(cli.digits(b("007")) && cli.digits(List[byte]()))
+    assert(
+        !cli.digits(b("+3")) &&
+            !cli.digits(b(" 3")) &&
+            !cli.digits(b("0x10")) &&
+            !cli.digits(b("-3")),
+    )
+    print("PASS cli-digits")
+}
