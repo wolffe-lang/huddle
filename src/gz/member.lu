@@ -196,7 +196,7 @@ pub fn decode(
             if header.status == 1 { return rep }
         }
         var o = if write then flate.output_file(out) else flate.output_discard()
-        let ok = body(mut r, mut o, mut rep, name)
+        let ok = body(mut r, mut o, mut rep, name, write)
         rep.made += o.made
         if !ok { return rep }
         first = false
@@ -241,8 +241,10 @@ fn read_header(mut r: flate.Input, mut crc: flate.Crc32, name: str) -> Header ! 
     Header { status: 0, text: "" }
 }
 
-// One member's deflate stream and trailer; false when reading must stop.
-fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str) -> bool {
+// One member's deflate stream and trailer; false when reading must stop. A
+// check that fails (crc or length) ends the run only when the bytes are
+// being written: testing and listing go on to the next operand.
+fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str, write: bool) -> bool {
     flate.inflate(mut r, mut o) else |e| match e {
         truncated => {
             ended(mut rep, name)
@@ -280,5 +282,6 @@ fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str) -> 
         note(mut rep, 1, true, "{name}: invalid compressed data--length error")
         ok = false
     }
+    if !ok { rep.fatal = write }
     ok
 }
