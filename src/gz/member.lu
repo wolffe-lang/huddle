@@ -65,7 +65,7 @@ pub fn ratio(made: int, compressed: int) -> str {
 /// The bytes the ratio counts as compressed: every byte read, less the
 /// first header and its trailer when nothing was read past that member.
 pub fn compressed_bytes(rep: Report) -> int {
-    if rep.beyond then rep.consumed else rep.consumed - rep.overhead
+    rep.consumed
 }
 
 fn hex2(v: int) -> str {
