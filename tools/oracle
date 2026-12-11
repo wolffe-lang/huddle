@@ -1696,12 +1696,87 @@ def zip_cases():
     return out
 
 
+LIST_HEAD = b'         compressed        uncompressed  ratio uncompressed_name\n'
+LIST_HEAD_V = (b'method  crc     date  time           compressed        uncompressed  ratio uncompressed_name\n')
+
+
+def listed(data, name, verbose=False):
+    """huddle's row for a file of these bytes whose first member is followed
+    by more: every byte counts as compressed, as GNU gzip's -v counts them."""
+    made, crc, rest = 0, 0, data
+    while rest[:2] == b'\x1f\x8b':
+        stream = zlib.decompressobj(31)
+        made += len(stream.decompress(rest))
+        crc = struct.unpack('<I', rest[len(rest) - len(stream.unused_data) - 8:][:4])[0]
+        rest = stream.unused_data
+    ratio = ' -Inf%' if made == 0 else '%5.1f%%' % (100.0 * (made - len(data)) / made)
+    row = ('%19d %19d %s %s\n' % (len(data), made, ratio, name)).encode()
+    if verbose:
+        row = b'defla %08x Nov 14 22:13 ' % crc + row
+    return row
+
+
+def divergence_cases():
+    """The two published differences, each held to huddle's stated result:
+    a listing prints the row of a file whose members are followed by zero
+    bytes or other bytes (GNU gzip 1.15 prints nothing, or only the
+    warning); and decompressing in place keeps the input and removes the
+    output when a later member's header is refused (GNU gzip 1.15 keeps the
+    output and removes the input for those four refusals alone)."""
+    a = gnu_n(TEXT)
+    b = gnu_n(SMALL, 9)
+    zeros_warn = b'\ngzip: x.gz: decompression OK, trailing zero bytes ignored\n'
+    garbage = b'\ngzip: x.gz: decompression OK, trailing garbage ignored\n'
+    out = []
+    for label, data, warn in [('zeros', a + b'\0' * 1024, None), ('zeros-1', a + b'\0', None),
+                              ('garbage', a + b'garbage\n', garbage), ('zeros-then-member', a + b'\0' * 16 + b, garbage),
+                              ('member-then-garbage', a + b + b'xyz', garbage),
+                              ('garbage-then-member', a + b'xyz' + b, garbage), ('zeros-then-garbage', a + b'\0\0\0x', garbage)]:
+        setup = fixture('x.gz', data)
+        out.append(Case('list-diverge-%s-l' % label, ['gzip', '-l', 'x.gz'], setup,
+                        expect={'status': 2 if warn else 0, 'stdout': LIST_HEAD + listed(data, 'x'),
+                                'stderr': warn or b''}))
+        out.append(Case('list-diverge-%s-lv' % label, ['gzip', '-lv', 'x.gz'], setup,
+                        expect={'status': 2, 'stdout': LIST_HEAD_V + listed(data, 'x', True),
+                                'stderr': warn or zeros_warn}))
+        out.append(Case('list-diverge-%s-lq' % label, ['gzip', '-lq', 'x.gz'], setup,
+                        expect={'status': 2 if warn else 0, 'stdout': listed(data, 'x'), 'stderr': b''}))
+    z = a + b'\0' * 9
+    g = a + b'junk'
+    two = fixtures(('z.gz', z), ('g.gz', g), ('a.gz', a), ('b.gz', b))
+    one_a = b'%19d %19d %s a\n' % (len(a), len(TEXT), ('%5.1f%%' % (100.0 * (len(TEXT) - (len(a) - 18)) / len(TEXT))).encode())
+    one_b = b'%19d %19d %s b\n' % (len(b), len(SMALL), ('%5.1f%%' % (100.0 * (len(SMALL) - (len(b) - 18)) / len(SMALL))).encode())
+
+    def totals(rows, last_overhead):
+        comp, made = sum(r[0] for r in rows), sum(r[1] for r in rows)
+        return b'%19d %19d %s (totals)\n' % (comp, made, ('%5.1f%%' % (100.0 * (made - (comp - last_overhead)) / made)).encode())
+    out.append(Case('list-diverge-zeros-then-a', ['gzip', '-l', 'z.gz', 'a.gz'], two,
+                    expect={'status': 0, 'stderr': b'',
+                            'stdout': LIST_HEAD + listed(z, 'z') + one_a + totals([(len(z), len(TEXT)), (len(a), len(TEXT))], 18)}))
+    out.append(Case('list-diverge-a-garbage-b', ['gzip', '-l', 'a.gz', 'g.gz', 'b.gz'], two,
+                    expect={'status': 2, 'stderr': garbage.replace(b'x.gz', b'g.gz'),
+                            'stdout': LIST_HEAD + one_a + listed(g, 'g') + one_b +
+                            totals([(len(a), len(TEXT)), (len(g), len(TEXT)), (len(b), len(SMALL))], 18)}))
+    for label, data, text in [('method7', a + b'\x1f\x8b\x07\x00' + b'\0' * 20, b'gzip: x.gz: unknown method 7 -- not supported\n'),
+                              ('encrypted', a + b[:3] + b'\x20' + b[4:], b'gzip: x.gz is encrypted -- not supported\n'),
+                              ('flag40', a + b[:3] + b'\x40' + b[4:], b'gzip: x.gz has flags 0x40 -- not supported\n'),
+                              ('hcrc-bad', a + framed(SMALL, flags=2, hcrc=0x1234),
+                               b'gzip: x.gz: header checksum 0x1234 != computed checksum 0x77a7\n')]:
+        setup = fixture('x.gz', data)
+        out.append(Case('mem-diverge-later-%s-inplace' % label, ['gunzip', 'x.gz'], setup,
+                        expect={'status': 1, 'stdout': b'', 'stderr': text, 'exists': ['x.gz'], 'absent': ['x']}))
+        out.append(Case('mem-diverge-later-%s-inplace-v' % label, ['gunzip', '-v', 'x.gz'], setup,
+                        expect={'status': 1, 'stdout': b'', 'stderr': b'x.gz:\t' + text, 'exists': ['x.gz'],
+                                'absent': ['x']}))
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
             tty_cases() + status_cases() + notyet_cases() + blocked_cases() + member_cases() + damage_cases() +
-            listing_cases() + verbose_cases() + test_cases() + quoted_cases() + walk_cases() +
-            zip_cases())
+            listing_cases() + verbose_cases() + test_cases() + quoted_cases() + walk_cases() + zip_cases() +
+            divergence_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
