@@ -2,6 +2,15 @@
 
 ## Unreleased — 0.1.0
 
+- The command: every GNU gzip option and abbreviation with its errors,
+  `POSIXLY_CORRECT`, `--`, the hidden options, the `GZIP` variable and the
+  program's names; headers, output names, modes, times and owners; `-N` and
+  `-M` when decompressing; the suffixes, `-S` and finding a file by its
+  suffix; `-r`; links, directories, fifos, devices and special bits left
+  alone; the overwrite question on a terminal; the exit status over many
+  operands. Other formats, `--rsyncable`, name shortening and byte file
+  names are refused by name. About 700 comparison rows hold all of it.
+
 - The comparison harness runs each program by its name through PATH, as a
   shell does, and its cases may set variables, link a program into their
   directory, run on a terminal and answer its prompt, compare access times

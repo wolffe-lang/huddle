@@ -33,8 +33,30 @@ compiler binary from the pinned toolchain's macOS archive; its record is
 `tools/sweep-record.jsonl`. GNU gzip reads every member huddle writes back
 to the input, with header and trailer bytes equal to its own.
 
-Listings (`-l`), `-v`'s report, `-r`, `-S` and the other options are not
-there yet: each is refused by name, with status 1.
+The command line is GNU gzip's: every long option and every prefix that
+names one, the ambiguity and argument errors in its words (the option errors
+start with the program's name as it was typed, the rest with its base
+name), help and version acting where they stand, operands among options
+unless `POSIXLY_CORRECT` is set, `--`, the hidden options (`-a`, `-b`, `-Z`,
+`-H`, `---presume-input-tty`, `--synchronous`), and the `GZIP` variable,
+from which only the levels, `--fast`, `--best` and `--synchronous` count.
+Under any other name the program speaks as that name; as `gunzip` and
+`zcat` it behaves as GNU gzip's installed scripts do.
+
+Files are handled as GNU gzip handles them: the name and time in the header
+(and `stdin` for standard input once a file has been read), times outside
+the format's range written as 0 with its warning, the mode, both times to
+the nanosecond and, as root, the owner kept on the output, `-N` and `-M`
+restoring the stored name's last component and time, the suffixes
+decompression removes and those it looks for, `-S`, `-r` in the host's own
+directory order, symbolic links, hard links, directories, fifos, devices
+and the set-ID and sticky bits left alone with GNU gzip's warnings, the
+question before an output is replaced on a terminal, and one exit status
+for all the operands. Names in messages are quoted as GNU gzip quotes them,
+and the host's own words describe what it refused.
+
+Listings (`-l`) and `-v`'s report are not there yet: `-l` is refused by
+name, with status 1, and `-v` prints no report.
 
 ## What matching GNU gzip means here
 
@@ -77,10 +99,18 @@ and the exit status.
 The rows that hold items 3 and 4 arrive with the listing and the in-place
 decompression.
 
-Not yet supported, each refused by name: the other formats GNU gzip can read
-(`compress`'s LZW and single-entry zip are planned; `pack` and LZH are not),
-`--rsyncable`, and the shortening of a name that would pass the file system's
-limit. File names that are not UTF-8 wait on wolf-lang#687.
+Not yet supported, each refused by name with status 1, the input kept:
+
+- The other formats GNU gzip can read (`compress`'s LZW and single-entry zip
+  are planned; `pack` and LZH are not): `gzip: x.Z: compress (LZW) data --
+  not supported yet`, and `pack`, `LZH` and `zip` data likewise.
+- `--rsyncable`, on the command line or in `GZIP`: `gzip: option --rsyncable
+  is not supported yet`.
+- Shortening a name that would pass the file system's limit: the host's
+  refusal of the long name (`File name too long`) where GNU gzip shortens it.
+- File names that are not UTF-8, which wait on wolf-lang#687: an operand, an
+  entry `-r` finds or a stored name `-N` would restore, each `gzip: NAME: file
+  names that are not UTF-8 are not supported yet`. Nothing else is touched.
 
 ## Building
 
@@ -117,6 +147,11 @@ tier, dispatched by hand (`workflow_dispatch` with `tier: sweep`), runs both
 after the Linux gate and prints where this host's choice differs from the
 record's. CPU time is the host's own, so that difference is an observation,
 never a verdict.
+`tools/oracle --root` runs the rows that need root (owners kept); CI runs
+them in their own step, as root in the oracle image with the checkout
+read-only. Rows that wait on wolf-lang#687 print `BLOCKED` while huddle
+refuses what GNU gzip does, and turn red once the two agree; where the host
+will not make such a file name (macOS), they print `REFUSED`.
 `tools/oracle --only NAME` (or `--prefix TEXT`) runs one comparison case (or
 those whose names start so); compressed output is compared by rule, as
 described above, and the size rows print each level's totals. Each program
