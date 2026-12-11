@@ -1,7 +1,7 @@
 {
  "archive": {"name": "wolf-0.2.45-aarch64-apple-darwin.tar.gz", "url": "https://github.com/wolffe-lang/wolf-lang/releases/download/v0.2.45/wolf-0.2.45-aarch64-apple-darwin.tar.gz", "sha256": "6e6525a462715b55c535ecc92477254ee76aa270643c49742ba23c9005a25c0d", "prefix": "wolf-0.2.45-aarch64-apple-darwin"},
  "std-sources": {"members": "std/**/*.lu", "order": "member name, bytewise"},
- "wolf-slice": {"member": "wolf", "offset": 8388608, "bytes": 8388608},
+ "wolf-slice": {"member": "wolf", "offset": 8388609, "bytes": 8388608},
  "inputs": [
   {"label": "empty", "bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
   {"label": "one", "bytes": 1, "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"},
