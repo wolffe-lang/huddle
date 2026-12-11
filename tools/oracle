@@ -437,6 +437,13 @@ def differences(case, want, got, sizes):
     for field in ('status', 'stderr'):
         if want[field] != got[field]:
             found.append(field)
+    if case.own_text:
+        # The words are each program's own; that there are some is not.
+        if bool(want['stdout']) != bool(got['stdout']):
+            found.append('stdout')
+        if want['tree'] != got['tree']:
+            found.append('tree')
+        return found
     if not case.compressed:
         for field in ('stdout', 'tree'):
             if want[field] != got[field]:
