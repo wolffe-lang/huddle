@@ -24,7 +24,7 @@ REQUIRED = {
                      'deflate-long-run', 'deflate-empty'],
     'inflate_test': ['inflate-matches-den', 'inflate-splits', 'inflate-window', 'inflate-count',
                      'inflate-leaves-trailer', 'inflate-truncated', 'inflate-invalid', 'inflate-fixed'],
-    'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back'],
+    'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back', 'member-ratio'],
 }
 
 

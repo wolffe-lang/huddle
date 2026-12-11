@@ -64,8 +64,19 @@ fn main() {
     for level in 1..10 {
         let m = member(text, true, "a.txt", 1700000000, level)
         var input = flate.input_bytes(m, 4096)
-        let rep = gz.decode(mut input, fs.stdout(), false, "x.gz", false, false)
+        let rep = gz.decode(mut input, fs.stdout(), false, "x.gz", false, false, "")
         assert(rep.status == 0 && rep.notes.len == 0 && rep.made == text.len)
     }
     print("PASS member-read-back")
+    // The ratios GNU gzip 1.15 printed for these sizes (made, compressed):
+    // ties at a twentieth fall as the double does, not half up.
+    assert(gz.ratio(118890, 5443) == " 95.4%")
+    assert(gz.ratio(1, 3) == "-200.0%")
+    assert(gz.ratio(32, 37) == "-15.6%")
+    assert(gz.ratio(0, 2) == " -Inf%")
+    assert(gz.ratio(8, 8) == "  0.0%")
+    assert(gz.ratio(1312, 246) == " 81.2%")
+    assert(gz.ratio(400, 295) == " 26.2%")
+    assert(gz.ratio(512, 224) == " 56.2%")
+    print("PASS member-ratio")
 }
