@@ -1120,7 +1120,7 @@ def held(case, got):
     bad = [field for field in ('status', 'stdout', 'stderr') if field in case.expect and want[field] != got[field]]
     missing = [n for n in case.expect.get('exists', ()) if n not in got['tree']]
     present = [n for n in case.expect.get('absent', ()) if n in got['tree']]
-    touched = []
+    touched = [n for n in case.expect.get('unchanged', ()) if got['before'].get(n) != got['tree'].get(n)]
     if missing or present or touched:
         bad.append('tree')
         want['tree'] = {'exists': list(case.expect.get('exists', ())), 'absent': list(case.expect.get('absent', ())),
