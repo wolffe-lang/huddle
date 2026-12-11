@@ -79,18 +79,24 @@ class Case:
     atime    names whose access times are compared too;
     owners   the tree holds each file's owner and group ids;
     expect   huddle's own result for a row GNU gzip cannot decide (a refusal
-             by name): any of status, stdout and stderr, and the names that
-             must exist and must be absent after; only the second side runs;
+             by name): any of status, stdout and stderr, the names that must
+             exist and be absent after, and those that must be left exactly
+             as the fixture made them (unchanged); only the second side runs;
+    blocked  an upstream issue that blocks the row (wolf-lang#687): huddle is
+             held to expect, GNU gzip is run beside it, and the row prints
+             BLOCKED while the two differ (it fails once they agree, so the
+             block is lifted); a host that refuses to make the fixture's
+             files prints REFUSED, never a pass;
     differ   a self-test row that must see a difference (the harness's red).
     """
 
     def __init__(self, name, argv, setup=None, stdin=b'', timeout=60, compressed=False, level=None, env=None,
                  links=(), own_text=False, tty=None, typed=b'', answer=None, atime=(), owners=False, expect=None,
-                 differ=False):
+                 differ=False, blocked=None):
         self.name, self.argv, self.setup, self.stdin, self.timeout = name, argv, setup, stdin, timeout
         self.compressed, self.level = compressed, level
         self.env, self.links, self.own_text, self.tty, self.typed, self.answer = env or {}, links, own_text, tty, typed, answer
-        self.atime, self.owners, self.expect, self.differ = atime, owners, expect, differ
+        self.atime, self.owners, self.expect, self.differ, self.blocked = atime, owners, expect, differ, blocked
 
 
 def gnu_member(data, level, named=None):
@@ -1007,19 +1013,22 @@ def put(directory, name, data, mtime=T0, mode=0o644):
     return path
 
 
-def tree(directory, keep_gz=False, skip=(), atime=(), owners=False):
+def tree(directory, keep_gz=False, skip=(), atime=(), owners=False, only=None):
     """Everything under directory that a comparison looks at; with keep_gz,
     the bytes of each file ending in .gz or starting with a gzip member's
     magic number instead of its size and digest. The
     paths in skip (links the harness made to a side's program) are left out;
     those in atime add their access times, and owners adds every entry's
-    owner and group."""
+    owner and group. With only, just those paths are looked at (and read),
+    so no other file's access time moves."""
     out = {}
     for root, dirs, files in os.walk(directory):
         dirs.sort()
         for name in sorted(dirs + files):
             path = pathlib.Path(root) / name
             if str(path.relative_to(directory)) in skip:
+                continue
+            if only is not None and str(path.relative_to(directory)) not in only:
                 continue
             st = os.lstat(path)
             entry = {'mode': '%o' % st.st_mode}
@@ -1072,7 +1081,15 @@ def run(case, side, bindir):
     work.mkdir(parents=True)
     home.mkdir()
     if case.setup:
-        case.setup(work)
+        try:
+            case.setup(work)
+        except OSError as error:
+            # The host will not make these files (a name that is not UTF-8
+            # on a file system that holds only UTF-8): nothing is run.
+            return {'refused': error.strerror or str(error)}
+    # The files a case requires left alone, as the fixture made them; only
+    # those are read, so no other file's access time moves before the run.
+    before = tree(work, only=set(case.expect.get('unchanged', ()))) if case.expect else {}
     for path, name in case.links:
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).symlink_to(bindir / name)
@@ -1092,8 +1109,23 @@ def run(case, side, bindir):
         status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
     except OSError as error:
         status, out, err = 'cannot run: %s' % error.strerror, b'', b''
-    return {'status': status, 'stdout': out, 'stderr': err,
+    return {'status': status, 'stdout': out, 'stderr': err, 'before': before,
             'tree': tree(work, case.compressed, {path for path, _ in case.links}, case.atime, case.owners)}
+
+
+def held(case, got):
+    """Where got departs from the result case.expect states, by field."""
+    want = {'status': None, 'stdout': None, 'stderr': None, 'tree': None}
+    want.update(case.expect)
+    bad = [field for field in ('status', 'stdout', 'stderr') if field in case.expect and want[field] != got[field]]
+    missing = [n for n in case.expect.get('exists', ()) if n not in got['tree']]
+    present = [n for n in case.expect.get('absent', ()) if n in got['tree']]
+    touched = []
+    if missing or present or touched:
+        bad.append('tree')
+        want['tree'] = {'exists': list(case.expect.get('exists', ())), 'absent': list(case.expect.get('absent', ())),
+                        'unchanged': {n: got['before'].get(n) for n in case.expect.get('unchanged', ())}}
+    return want, bad
 
 
 def on_terminal(case, work, env):
@@ -1278,6 +1310,9 @@ def show(value):
     return json.dumps(value, sort_keys=True)[:600]
 
 
+COUNTS = {'blocked': 0, 'refused': 0}
+
+
 def compare(cases, left, right, label):
     failed = 0
     totals = {}
@@ -1286,17 +1321,24 @@ def compare(cases, left, right, label):
             # GNU gzip cannot decide this row: the second side is held to the
             # result the case states.
             got = run(case, label, right)
-            want = {'status': None, 'stdout': None, 'stderr': None, 'tree': None}
-            want.update(case.expect)
-            bad = [field for field in ('status', 'stdout', 'stderr') if field in case.expect and
-                   want[field] != got[field]]
-            missing = [n for n in case.expect.get('exists', ()) if n not in got['tree']]
-            present = [n for n in case.expect.get('absent', ()) if n in got['tree']]
-            if missing or present:
-                bad.append('tree')
-                want['tree'] = {'exists': list(case.expect.get('exists', ())),
-                                'absent': list(case.expect.get('absent', ()))}
+            if 'refused' in got:
+                COUNTS['refused'] += 1
+                print('REFUSED %s: this host will not make the case\'s files (%s); nothing ran' %
+                      (case.name, got['refused']), flush=True)
+                continue
+            want, bad = held(case, got)
             sizes = []
+            if case.blocked and not bad:
+                gnu = run(case, 'gnu', left)
+                if 'refused' not in gnu and not differences(case, gnu, got, []):
+                    failed += 1
+                    print('FAIL %s: agrees with GNU gzip; %s no longer blocks it' % (case.name, case.blocked),
+                          flush=True)
+                    continue
+                COUNTS['blocked'] += 1
+                print('BLOCKED %s %s: GNU gzip status %s, huddle refuses by name (status %s)' %
+                      (case.blocked, case.name, gnu.get('status', 'refused'), got['status']), flush=True)
+                continue
         else:
             want = run(case, 'gnu', left)
             got = run(case, label, right)
@@ -1337,6 +1379,7 @@ case "$1" in --version) "%s" --version | tr a-z A-Z; exit 0;; esac
 env -u GZIP "%s" "$@" < /dev/null
 status=$?
 for f in * .[!.]*; do if [ -f "$f" ]; then touch -a -t 203001010000 "$f"; fi; done
+if [ -f '?' ]; then printf 'touched\\n' >> '?'; fi
 exit $status
 """
 
@@ -1385,7 +1428,9 @@ def self_test_cases():
             Case('self-fifo', ['gzip', 'p'], make(fifo('p')), timeout=10),
             Case('self-symlink', ['gzip', 'l'], make(file('a.txt', text), link('a.txt', 'l'))),
             Case('self-expect-missing', ['gzip', 'nofile'], None,
-                 expect={'status': 1, 'stderr': b'gzip: nofile: No such file or directory\n'})]
+                 expect={'status': 1, 'stderr': b'gzip: nofile: No such file or directory\n'}),
+            Case('self-expect-unchanged', ['gzip', 'a.txt'], fixtures(('a.txt', text), ('?', b'decoy\n')),
+                 expect={'status': 0, 'unchanged': ['?']})]
 
 
 def skew_cases():
@@ -1398,7 +1443,9 @@ def skew_cases():
             Case('self-skew-tty', ['gzip', '-d'], None, tty='in', differ=True),
             Case('self-skew-atime', ['gzip', 'a.txt'], one, atime=('a.txt.gz',), differ=True),
             Case('self-skew-link', ['./bin/mygz', '-x'], one, links=[('bin/mygz', 'gzip')], differ=True),
-            Case('self-skew-expect', ['gzip', 'nofile'], None, expect={'status': 0}, differ=True)]
+            Case('self-skew-expect', ['gzip', 'nofile'], None, expect={'status': 0}, differ=True),
+            Case('self-skew-unchanged', ['gzip', 'a.txt'], fixtures(('a.txt', text), ('?', b'decoy\n')),
+                 expect={'status': 0, 'unchanged': ['?']}, differ=True)]
 
 
 def main():
@@ -1436,6 +1483,8 @@ def main():
         print('FAIL oracle: no case named %s' % (args.only or args.prefix + '*'))
         return 1
     failed = compare(cases, programs('gnu', None), programs('huddle', args.bin), 'huddle')
+    if COUNTS['blocked'] or COUNTS['refused']:
+        print('NOTE oracle %d blocked upstream, %d refused by this host' % (COUNTS['blocked'], COUNTS['refused']))
     if failed:
         print('FAIL oracle %d of %d cases' % (failed, len(cases)))
         return 1
