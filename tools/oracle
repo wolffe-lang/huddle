@@ -543,10 +543,26 @@ def compare(cases, left, right, label):
     failed = 0
     totals = {}
     for case in cases:
-        want = run(case, 'gnu', left)
-        got = run(case, label, right)
-        sizes = []
-        bad = differences(case, want, got, sizes)
+        if case.expect is not None:
+            # GNU gzip cannot decide this row: the second side is held to the
+            # result the case states.
+            got = run(case, label, right)
+            want = {'status': None, 'stdout': None, 'stderr': None, 'tree': None}
+            want.update(case.expect)
+            bad = [field for field in ('status', 'stdout', 'stderr') if field in case.expect and
+                   want[field] != got[field]]
+            missing = [n for n in case.expect.get('exists', ()) if n not in got['tree']]
+            present = [n for n in case.expect.get('absent', ()) if n in got['tree']]
+            if missing or present:
+                bad.append('tree')
+                want['tree'] = {'exists': list(case.expect.get('exists', ())),
+                                'absent': list(case.expect.get('absent', ()))}
+            sizes = []
+        else:
+            want = run(case, 'gnu', left)
+            got = run(case, label, right)
+            sizes = []
+            bad = differences(case, want, got, sizes)
         if case.differ:
             # A self-test row of the harness's own: it must see a difference.
             if bad:
@@ -563,7 +579,8 @@ def compare(cases, left, right, label):
             print('FAIL %s: %s differs' % (case.name, ', '.join(bad)), flush=True)
             for field in ('status', 'stdout', 'stderr', 'tree'):
                 if any(item.startswith(field) for item in bad):
-                    print('  gnu    %s: %s' % (field, show(want[field])))
+                    print('  %-6s %s: %s' % ('stated' if case.expect is not None else 'gnu', field,
+                                                 show(want[field])))
                     print('  %-6s %s: %s' % (label, field, show(got[field])))
         else:
             print('PASS %s' % case.name, flush=True)
