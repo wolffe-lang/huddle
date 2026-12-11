@@ -6,7 +6,14 @@ command line once with GNU gzip's programs and once with huddle under the
 same names (gzip, gunzip, zcat), and compares the exit status, standard
 output, standard error and the tree left behind: names, kinds, modes, sizes,
 contents, link targets and modification times to the nanosecond. Every run
-has LC_ALL=C, TZ=UTC, SHELL=/bin/sh, umask 022 and a scratch HOME.
+has LC_ALL=C, TZ=UTC, SHELL=/bin/sh, umask 022 and a scratch HOME. A program
+is found as a shell finds it, by its name through PATH, so its argv[0] is
+the name as typed, which GNU gzip's option errors print; a case can also
+link a side's program into its directory and run it by a path. A case may
+add variables to the environment, run on a terminal (a pty) and answer a
+prompt, compare access times and owners, compare a program's own help and
+version text only for being there, or, where GNU gzip cannot decide a row,
+hold huddle to a stated result (see Case).
 
 Compressed output (standard output, and files ending in .gz, of a case that
 compresses) is compared by its rule instead of byte for byte, since the
@@ -20,7 +27,9 @@ standard input, -t) at levels 1, 6 and 9, from standard input and from a
 named file; bad-isize-* hold the length error; rt-* compress the corpus at
 every level in place and with -c (and with -k, from standard input, -n and
 -N at level 6), plus the messages around compressing; size-* hold the size
-bound. The self-test runs GNU gzip against itself through the same engine.
+bound. The self-test runs GNU gzip against itself under a second set of
+names, where every row must agree, and against a deliberately skewed gzip,
+where each feature's row must see the difference it makes.
 
     tools/oracle [--bin PATH] [--only NAME] [--prefix TEXT] [--list] [--self-test]
 """
