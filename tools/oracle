@@ -22,6 +22,10 @@ the same header and trailer bytes, and GNU gzip reading huddle's output to
 the bytes it reads from its own. The size rows also hold each deflate stream
 to at most ceil(1.03 x GNU gzip's) + 16 bytes, and print each level's totals.
 
+Run as root with --root, only the root-owner-* rows run: owner and group
+kept. --work puts the scratch tree elsewhere (the checkout may be read-only
+there).
+
 The cases: dz-* decompress GNU gzip's members (in place, -k, -c, zcat, -dc,
 standard input, -t) at levels 1, 6 and 9, from standard input and from a
 named file; bad-isize-* hold the length error; rt-* compress the corpus at
@@ -31,7 +35,7 @@ bound. The self-test runs GNU gzip against itself under a second set of
 names, where every row must agree, and against a deliberately skewed gzip,
 where each feature's row must see the difference it makes.
 
-    tools/oracle [--bin PATH] [--only NAME] [--prefix TEXT] [--list] [--self-test]
+    tools/oracle [--bin PATH] [--only NAME] [--prefix TEXT] [--list] [--self-test] [--root] [--work DIR]
 """
 import argparse
 import hashlib
@@ -1075,6 +1079,33 @@ def blocked_cases():
     return out
 
 
+def owned(name, uid, gid):
+    """Give an entry the fixture made an owner and a group (root only)."""
+    def step(work):
+        os.chown(work / name, uid, gid, follow_symlinks=False)
+    return step
+
+
+def root_cases():
+    """root-owner-*, run as root (--root): the owner and group an input has
+    are the output's, in place both ways, with -k, and under -N."""
+    text = OPT_TEXT
+    member = gnu_member(text, 6, 'a')
+    out = []
+
+    def row(name, argv, setup, program='gzip', **kw):
+        out.append(Case('root-owner-' + name, [program] + argv, setup, owners=True, **kw))
+
+    row('compress', ['a'], make(file('a', text, mode=0o640), owned('a', 1234, 5678)), compressed=True)
+    row('decompress', ['a.gz'], make(file('a.gz', member, mode=0o640), owned('a.gz', 1234, 5678)),
+        program='gunzip')
+    row('keep', ['-k', 'a'], make(file('a', text), owned('a', 4321, 8765)), compressed=True)
+    row('group-only', ['a'], make(file('a', text), owned('a', 0, 5678)), compressed=True)
+    row('stored-name', ['-N', 'x.gz'], make(file('x.gz', crafted(text, b'evil.txt', 1500000000)),
+                                             owned('x.gz', 1234, 5678)), program='gunzip')
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
@@ -1532,12 +1563,20 @@ def main():
     parser.add_argument('--prefix')
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--root', action='store_true', help='run the root-owner rows only (as root)')
+    parser.add_argument('--work', type=pathlib.Path, help='scratch directory (default target/oracle)')
     args = parser.parse_args()
     os.umask(0o022)
+    if args.work:
+        global WORK
+        WORK = args.work
+    if args.root and os.geteuid() != 0:
+        print('FAIL oracle: the root-owner rows run as root only')
+        return 1
     if not (GNU_BIN / 'gzip').is_file():
         print('FAIL oracle: GNU gzip is not staged; run tools/fetch-oracle')
         return 1
-    cases = all_cases()
+    cases = root_cases() if args.root else all_cases()
     if args.list:
         for case in cases:
             print(case.name)

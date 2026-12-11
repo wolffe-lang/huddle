@@ -110,6 +110,14 @@ jobs:
         env:
           TIER: ${{ needs.plan.outputs.tier }}
         run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/gate --host linux --tier "$TIER" 2>&1 | tee target/gate-linux.log
+      # Only root can give a file away, so the rows that hold owners run as
+      # root in the same image: the checkout read-only, the scratch tree the
+      # runner's own, the binary the gate built above.
+      - name: Execute the root-owner rows as root
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/root-owner"
+          docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user 0 -e HOME=/scratch/home -e TMPDIR=/scratch/tmp -e HUDDLE_ORACLE_WORK=/scratch/oracle -v "$PWD:/work:ro" -v "$RUNNER_TEMP/root-owner:/scratch:rw" -w /work huddle-oracle /bin/sh -ec 'mkdir -p /scratch/home /scratch/tmp; python3 -I tools/gate --host linux-root' 2>&1 | tee target/gate-linux-root.log
       # The measurements this host made, gathered from the gate's log; the
       # verdict is the step above.
       - name: Show the size totals, speed ratios and memory peaks measured here
@@ -126,6 +134,7 @@ jobs:
           if-no-files-found: warn
           path: |
             target/gate-linux.log
+            target/gate-linux-root.log
             .oracle/identity.json
             target/sweep/record.jsonl
       - name: Retain the oracle probe's observations

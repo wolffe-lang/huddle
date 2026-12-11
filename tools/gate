@@ -8,9 +8,11 @@ oracle container and adds the leaves that need GNU gzip; macOS runs the rest.
 Both check the level table on the sweep's inputs (sweep-table), Linux with GNU
 gzip measured again. The full tier adds the 4 GiB memory rows on Linux. The
 sweep tier, dispatched by hand, ends the Linux gate with a fresh level sweep
-(sweep-observe), whose choice is an observation and not a verdict.
+(sweep-observe), whose choice is an observation and not a verdict. The host
+linux-root is one leaf, root-owner, run as root in the oracle container with
+the checkout read-only and its scratch tree in $HUDDLE_ORACLE_WORK.
 
-    tools/gate --host linux|macos [--tier pr|full|sweep]
+    tools/gate --host linux|macos|linux-root [--tier pr|full|sweep]
 """
 import argparse
 import os
@@ -23,6 +25,9 @@ PY = ['python3', '-I']
 
 
 def leaves(host, tier):
+    if host == 'linux-root':
+        work = os.environ.get('HUDDLE_ORACLE_WORK', str(ROOT / 'target' / 'oracle-root'))
+        return [('root-owner', PY + ['tools/oracle', '--root', '--bin', 'target/release/huddle', '--work', work])]
     steps = [('ci-plan-test', PY + ['ci/tiers-test.py']),
              ('toolchain-pin', PY + ['tools/fetch-toolchain', '--verify']),
              ('format', ['.wolf-bin/wolf', 'fmt', '--check', 'src']),
@@ -50,7 +55,7 @@ def leaves(host, tier):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--host', choices=['linux', 'macos'], required=True)
+    parser.add_argument('--host', choices=['linux', 'macos', 'linux-root'], required=True)
     parser.add_argument('--tier', choices=['pr', 'full', 'sweep'], default='pr')
     args = parser.parse_args()
     env = dict(os.environ, SHELL='/bin/sh', LC_ALL='C', WOLF_STD=str(ROOT / '.wolf-bin' / 'std'))
