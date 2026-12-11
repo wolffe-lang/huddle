@@ -35,9 +35,20 @@ bound. The command's rows: opt-* (options), name-* (program names), env-*
 (GZIP), hdr-* (headers written), out-* (files left behind), sfx-*
 (suffixes), kind-* (links, directories and special files), tty-*
 (terminals), status-* (one status for many operands), notyet-* and
-blocked-687-* (huddle's refusals by name) and root-owner-* (as root). The self-test runs GNU gzip against itself under a second set of
-names, where every row must agree, and against a deliberately skewed gzip,
-where each feature's row must see the difference it makes.
+blocked-687-* (huddle's refusals by name) and root-owner-* (as root).
+mem-* read members one after another and what follows them every way (-dc,
+-v, -q, -t, -l, standard input, -f, zcat, in place); bad-* damaged headers,
+trailers and blocks, every truncation of a small member and cuts through
+real streams, several operands, a stop inside a walk, and input led by PK
+that is no zip; list-* the listings, their totals and ratios, names and
+walks; verbose-* and test-* -v and -t (a compressing -v run's percentage is
+compared by its own member's sizes), with quoted names and under -r;
+list-diverge-* and mem-diverge-* hold the two published differences to
+huddle's stated results; sig-* interrupt, terminate or hang up a run working
+in place, and close a run's output pipe. The self-test runs GNU gzip against
+itself under a second set of names, where every row must agree, and against
+a deliberately skewed gzip, where each feature's row must see the difference
+it makes.
 
     tools/oracle [--bin PATH] [--only NAME] [--prefix TEXT] [--list] [--self-test] [--root] [--work DIR]
 """
