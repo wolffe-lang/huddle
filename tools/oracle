@@ -621,6 +621,14 @@ def header_cases():
     row('stdin-empty', [], None)
     row('stdin-empty-9', ['-9'], None)
     row('stdin-between', ['-c', 'a.txt', '-', 'a.txt'], plain, stdin=text)
+    # Standard input is named "stdin" (time 0) once a file has been read.
+    row('stdin-after-file', ['-c', 'a.txt', '-'], plain, stdin=text)
+    row('stdin-before-file', ['-c', '-', 'a.txt'], plain, stdin=text)
+    row('stdin-after-file-n', ['-c', 'a.txt', '-n', '-'], plain, stdin=text)
+    row('stdin-after-missing', ['-c', 'nofile', '-'], plain, stdin=text)
+    row('stdin-after-device', ['-c', '/dev/null', '-'], None, stdin=text)
+    row('stdin-after-file-in-place', ['a.txt', '-'], plain, stdin=text)
+    row('stdin-twice-after-file', ['-c', 'a.txt', '-', '-'], plain, stdin=text)
     row('empty-file', ['-c', 'e'], make(file('e', b'')))
     row('empty-in-place', ['e'], make(file('e', b'')))
     row('one-byte', ['-c', 'o'], make(file('o', b'x')))
@@ -674,7 +682,8 @@ def output_cases():
                         ('empty', b''), ('space', b'a b.txt'), ('newline', b'a\nb'), ('quote', b"it's"),
                         ('long', b'q' * 240)):
         m = crafted(text, fname, 1500000000)
-        row('N-' + name, ['-N', 'x.gz'], make(file('x.gz', m, **times)), program='gunzip')
+        row('N-' + name, ['-N', 'x.gz'], make(file('x.gz', m, **times)), program='gunzip',
+            atime=('evil.txt',) if name == 'plain' else ())
     # The stored name's last component (after leading slashes, and after
     # the last slash with something after it), whatever is left of it.
     for name, fname in (('trailing-slash-two', b'a/b/'), ('root', b'/'), ('slashes-after', b'a//'),
@@ -687,7 +696,7 @@ def output_cases():
         program='gunzip')
     row('N-no-name', ['-N', 'x.gz'], make(file('x.gz', crafted(text, None, 1500000000), **times)),
         program='gunzip')
-    row('M', ['-M', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('M', ['-M', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip', atime=('x',))
     row('m-N', ['-N', '-m', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
     row('N-then-n', ['-N', '-n', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
     row('N-keep', ['-N', '-k', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
