@@ -73,7 +73,9 @@ fn show(prog: str, rep: gz.Report, quiet: bool) {
     }
 }
 
-fn decompress_stdin(prog: str, o: cli.Options) -> int {
+// stop is set when the input's error ends the whole run (GNU gzip leaves the
+// operands after an unexpected end of input or a format violation alone).
+fn decompress_stdin(prog: str, o: cli.Options, mut stop: bool) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
         if !o.quiet {
@@ -85,8 +87,9 @@ fn decompress_stdin(prog: str, o: cli.Options) -> int {
         return 1
     }
     var input = flate.input_file(fs.stdin(), 65536)
-    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose)
+    let rep = gz.decode(mut input, fs.stdout(), !o.test, "stdin", o.verbose, o.force)
     show(prog, rep, o.quiet)
+    stop = rep.fatal
     rep.status
 }
 
@@ -265,7 +268,14 @@ fn existing(prog: str, o: cli.Options, out: str) -> int {
 
 // -r: every entry of a directory, in the order the host keeps them, each
 // as an operand of its own.
-fn walk(prog: str, o: cli.Options, dir: str, compress: bool, mut read_one: bool) -> int {
+fn walk(
+    prog: str,
+    o: cli.Options,
+    dir: str,
+    compress: bool,
+    mut read_one: bool,
+    mut stop: bool,
+) -> int {
     let list = fs.entries(dir) else |_| { return open_error(prog, dir) }
     let b = dir.bytes()
     let joint = if b.len > 0 && b[b.len - 1] as int == 47 then "" else "/"
@@ -288,16 +298,23 @@ fn walk(prog: str, o: cli.Options, dir: str, compress: bool, mut read_one: bool)
         let child = "{dir}{joint}{name}"
         var s = 0
         if compress {
-            s = compress_file(prog, o, child, mut read_one)
+            s = compress_file(prog, o, child, mut read_one, mut stop)
         } else {
-            s = decompress_file(prog, o, child, mut read_one)
+            s = decompress_file(prog, o, child, mut read_one, mut stop)
         }
         status = combine(status, s)
+        if stop { break }
     }
     status
 }
 
-fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool) -> int {
+fn decompress_file(
+    prog: str,
+    o: cli.Options,
+    given: str,
+    mut read_one: bool,
+    mut stop: bool,
+) -> int {
     var path = given
     if !present(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
     let to_file = !o.stdout && !o.test
@@ -310,15 +327,17 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool) ->
     let verdict = admit(prog, o, path, info, to_file)
     if verdict != GO_ON {
         fs.close(take f) else |_| {}
-        if verdict == WALK { return walk(prog, o, path, false, mut read_one) }
+        if verdict == WALK { return walk(prog, o, path, false, mut read_one, mut stop) }
         return verdict
     }
     if !to_file {
         var input = flate.input_file(f, 65536)
-        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose)
+        // -f passes what is not a member through, to standard output or a test.
+        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose, o.force)
         fs.close(take f) else |_| {}
         if !o.test { sync_stdout(o) }
         show(prog, rep, o.quiet)
+        stop = rep.fatal
         return rep.status
     }
     var out = plain_name(path, o)
@@ -367,11 +386,12 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool) ->
         return failed
     }
     var input = flate.input_file(f, 65536)
-    let rep = gz.decode(mut input, w, true, path, o.verbose)
+    let rep = gz.decode(mut input, w, true, path, o.verbose, false)
     fs.close(take f) else |_| {}
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
     show(prog, rep, o.quiet)
+    stop = rep.fatal
     if rep.status == 1 {
         fs.remove(out) else |_| {}
         return 1
@@ -479,7 +499,7 @@ fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
     0
 }
 
-fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> int {
+fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut stop: bool) -> int {
     var f = open_input(path, o.stdout || o.force) else |_| { return open_error(prog, path) }
     let info = fs.fstat_record(mut f) else |_| {
         let failed = open_error(prog, path)
@@ -489,7 +509,7 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> in
     let verdict = admit(prog, o, path, info, !o.stdout)
     if verdict != GO_ON {
         fs.close(take f) else |_| {}
-        if verdict == WALK { return walk(prog, o, path, true, mut read_one) }
+        if verdict == WALK { return walk(prog, o, path, true, mut read_one, mut stop) }
         return verdict
     }
     if !o.stdout && !o.force {
@@ -649,20 +669,22 @@ fn main() {
     }
     if o.files.len == 0 { files = ["-"] }
     var read_one = false
+    var stop = false
     for f in files {
         var s = 0
         if compress {
             if f == "-" {
                 s = compress_stdin(prog, o, read_one)
             } else {
-                s = compress_file(prog, o, f, mut read_one)
+                s = compress_file(prog, o, f, mut read_one, mut stop)
             }
         } else if f == "-" {
-            s = decompress_stdin(prog, o)
+            s = decompress_stdin(prog, o, mut stop)
         } else {
-            s = decompress_file(prog, o, f, mut read_one)
+            s = decompress_file(prog, o, f, mut read_one, mut stop)
         }
         status = combine(status, s)
+        if stop { break }
     }
     process.exit(status)
 }

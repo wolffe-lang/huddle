@@ -15,11 +15,14 @@ pub struct Note {
 }
 
 /// What reading one input came to: status 0, 1 (an error) or 2 (a warning),
-/// the messages in order, and the bytes made.
+/// the messages in order, the bytes made, and whether the error ends the
+/// whole run (GNU gzip stops at an unexpected end of input or a format
+/// violation, leaving the operands after it alone).
 pub struct Report {
     status: int,
     notes: List[Note],
     made: int,
+    fatal: bool,
 }
 
 fn note(mut rep: Report, status: int, newline: bool, text: str) {
@@ -52,64 +55,135 @@ fn read_le(mut r: flate.Input, n: int) -> int ! flate.ReadErrors {
     v
 }
 
+// The input ended where more was needed: an error that ends the run.
+fn ended(mut rep: Report, name: str) {
+    note(mut rep, 1, true, "{name}: unexpected end of file")
+    rep.fatal = true
+}
+
+// Whether everything left in r is zero bytes; reads it all.
+fn only_zeros(mut r: flate.Input) -> bool {
+    var zeros = true
+    loop {
+        let more = flate.input_more(mut r) else |_| { false }
+        if !more { break }
+        let v = flate.read_byte(mut r) else |_| { 0 }
+        if v != 0 { zeros = false }
+    }
+    zeros
+}
+
+// Copy the bytes already read and everything left in r through unchanged
+// (-f: what is not a member is passed on as it is).
+fn pass_through(
+    mut r: flate.Input,
+    out: fs.File,
+    write: bool,
+    read: List[byte],
+    mut rep: Report,
+    name: str,
+) {
+    var o = if write then flate.output_file(out) else flate.output_discard()
+    for v in read {
+        flate.put(mut o, v) else |_| {
+            note(mut rep, 1, true, "{name}: write error")
+            return
+        }
+    }
+    loop {
+        let more = flate.input_more(mut r) else |_| {
+            note(mut rep, 1, true, "{name}: read error")
+            return
+        }
+        if !more { break }
+        let v = flate.read_byte(mut r) else |_| { 0 }
+        flate.put(mut o, v as byte) else |_| {
+            note(mut rep, 1, true, "{name}: write error")
+            return
+        }
+    }
+    flate.output_flush(mut o) else |_| { note(mut rep, 1, true, "{name}: write error") }
+    rep.made += o.made
+}
+
 /// Decode every member of r, writing what they make to out (or only
 /// counting it, for -t). name is the input's name in messages; verbose adds
-/// the trailing-zero note GNU gzip prints under -v.
-pub fn decode(mut r: flate.Input, out: fs.File, write: bool, name: str, verbose: bool) -> Report {
-    var rep = Report { status: 0, notes: List[Note](), made: 0 }
+/// the trailing-zero note GNU gzip prints under -v. pass (-f, writing to
+/// standard output or testing) copies what is not a member through as it
+/// is, the input's start or what follows a member.
+pub fn decode(
+    mut r: flate.Input,
+    out: fs.File,
+    write: bool,
+    name: str,
+    verbose: bool,
+    pass: bool,
+) -> Report {
+    var rep = Report { status: 0, notes: List[Note](), made: 0, fatal: false }
     var first = true
     loop {
-        // Between members: the end, zero bytes, or what follows.
+        // At a member's start: the end, a member, or what follows the last.
         let more = flate.input_more(mut r) else |_| {
             note(mut rep, 1, true, "{name}: read error")
             return rep
         }
         if !more {
-            if first { note(mut rep, 1, true, "{name}: unexpected end of file") }
+            if first && !pass { ended(mut rep, name) }
             return rep
         }
-        var crc = flate.crc32_start()
-        let id1 = header_byte(mut r, mut crc) else |_| { return rep }
-        if !first && id1 == 0 {
-            // Zero bytes to the end are padding; anything else after them is garbage.
-            var garbage = false
-            loop {
-                let more2 = flate.input_more(mut r) else |_| { false }
-                if !more2 { break }
-                let v = flate.read_byte(mut r) else |_| { 0 }
-                if v != 0 { garbage = true }
-            }
-            if garbage {
-                note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
-            } else if verbose {
-                note(mut rep, 2, true, "{name}: decompression OK, trailing zero bytes ignored")
-            }
-            return rep
-        }
-        let id2 = header_byte(mut r, mut crc) else |_| {
-            if first || id1 == 31 {
-                note(mut rep, 1, true, "{name}: unexpected end of file")
+        let id1 = flate.read_byte(mut r) else |_| { 0 }
+        let more2 = flate.input_more(mut r) else |_| { false }
+        if !more2 {
+            // One byte left: passed on, a zero byte after a member, or a
+            // member cut short; a lone zero byte is no member at all.
+            if pass {
+                pass_through(mut r, out, write, [id1 as byte], mut rep, name)
+            } else if id1 == 0 && first {
+                note(mut rep, 1, true, "{name}: not in gzip format")
+            } else if id1 == 0 {
+                if verbose {
+                    note(mut rep, 2, true, "{name}: decompression OK, trailing zero bytes ignored")
+                }
             } else {
-                note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
+                ended(mut rep, name)
             }
             return rep
         }
+        let id2 = flate.read_byte(mut r) else |_| { 0 }
         if id1 != 31 || id2 != 139 {
             if first {
+                // Another format huddle cannot read yet is refused by name,
+                // and what starts as a zip does but is not one is no valid
+                // zip, -f or not.
                 let other = other_format(mut r, id1, id2)
                 if other != "" {
                     note(mut rep, 1, true, "{name}: {other} data -- not supported yet")
                     return rep
                 }
+                if id1 == 80 && id2 == 75 {
+                    note(mut rep, 1, true, "{name}: not a valid zip file")
+                    return rep
+                }
+            }
+            if pass {
+                pass_through(mut r, out, write, [id1 as byte, id2 as byte], mut rep, name)
+            } else if first {
                 note(mut rep, 1, true, "{name}: not in gzip format")
+            } else if id1 == 0 && id2 == 0 && only_zeros(mut r) {
+                // Zero bytes to the end are padding.
+                if verbose {
+                    note(mut rep, 2, true, "{name}: decompression OK, trailing zero bytes ignored")
+                }
             } else {
                 note(mut rep, 2, true, "{name}: decompression OK, trailing garbage ignored")
             }
             return rep
         }
+        var crc = flate.crc32_start()
+        flate.crc32_update(mut crc, [31 as byte, 139 as byte], 0, 2)
         let header = read_header(mut r, mut crc, name) else |e| match e {
             truncated => {
-                note(mut rep, 1, true, "{name}: unexpected end of file")
+                ended(mut rep, name)
                 return rep
             },
             io => {
@@ -171,11 +245,12 @@ fn read_header(mut r: flate.Input, mut crc: flate.Crc32, name: str) -> Header ! 
 fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str) -> bool {
     flate.inflate(mut r, mut o) else |e| match e {
         truncated => {
-            note(mut rep, 1, true, "{name}: unexpected end of file")
+            ended(mut rep, name)
             return false
         },
         invalid => {
             note(mut rep, 1, true, "{name}: invalid compressed data--format violated")
+            rep.fatal = true
             return false
         },
         io => {
@@ -189,11 +264,11 @@ fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str) -> 
     }
     flate.align(mut r)
     let stored_crc = read_le(mut r, 4) else |_| {
-        note(mut rep, 1, true, "{name}: unexpected end of file")
+        ended(mut rep, name)
         return false
     }
     let stored_len = read_le(mut r, 4) else |_| {
-        note(mut rep, 1, true, "{name}: unexpected end of file")
+        ended(mut rep, name)
         return false
     }
     var ok = true
