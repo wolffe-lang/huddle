@@ -1,27 +1,20 @@
 //! member: false
 //! huddle: gzip, gunzip and zcat in one program. The base name of argv[0]
 //! chooses which, and messages carry the program name GNU gzip's own would.
-//! It compresses (levels 1 to 9) and decompresses; the options it does not
-//! have yet are refused by name.
+//! It compresses (levels 1 to 9) and decompresses; the command line is read
+//! as GNU gzip reads it (src/cli), and what huddle does not do yet is refused
+//! by name.
 
 use std.env
 use std.fs
 use std.io
 use std.process
+use cli
 use flate
 use gz
 
-/// The name argv[0] was run by, without its directories: `gzip` for
-/// `/bin/gzip`.
 fn base_name(arg0: str) -> str {
     fs.file_name(arg0) else copy arg0
-}
-
-/// The program name in messages. GNU gzip's `gunzip` and `zcat` are scripts
-/// that run `gzip`, so their messages say `gzip`; any other name is its own.
-fn message_name(name: str) -> str {
-    if name == "gunzip" || name == "zcat" { return "gzip" }
-    copy name
 }
 
 fn version_text() {
@@ -51,234 +44,6 @@ fn help_text(prog: str) {
     print("With no FILE, or when FILE is -, read standard input.")
 }
 
-// GNU gzip 1.15's long options, in the order its ambiguity messages list
-// them.
-fn long_names() -> List[str] {
-    [
-        "ascii",
-        "to-stdout",
-        "stdout",
-        "decompress",
-        "uncompress",
-        "force",
-        "help",
-        "keep",
-        "list",
-        "license",
-        "no-name",
-        "name",
-        "quiet",
-        "silent",
-        "synchronous",
-        "recursive",
-        "suffix",
-        "test",
-        "verbose",
-        "version",
-        "fast",
-        "best",
-        "lzw",
-        "bits",
-        "rsyncable",
-    ]
-}
-
-// The short option each long one is; the two with none keep their names.
-fn long_short(long: str) -> str {
-    if long == "ascii" { return "a" }
-    if long == "to-stdout" || long == "stdout" { return "c" }
-    if long == "decompress" || long == "uncompress" { return "d" }
-    if long == "force" { return "f" }
-    if long == "help" { return "h" }
-    if long == "keep" { return "k" }
-    if long == "list" { return "l" }
-    if long == "license" { return "L" }
-    if long == "no-name" { return "n" }
-    if long == "name" { return "N" }
-    if long == "quiet" || long == "silent" { return "q" }
-    if long == "recursive" { return "r" }
-    if long == "suffix" { return "S" }
-    if long == "test" { return "t" }
-    if long == "verbose" { return "v" }
-    if long == "version" { return "V" }
-    if long == "fast" { return "1" }
-    if long == "best" { return "9" }
-    if long == "lzw" { return "Z" }
-    if long == "bits" { return "b" }
-    long
-}
-
-struct Opts {
-    stdout: bool,
-    decompress: bool,
-    test: bool,
-    keep: bool,
-    force: bool,
-    quiet: bool,
-    verbose: bool,
-    level: int,
-    save_name: bool,
-    save_time: bool,
-    action: str,
-    status: int,
-    files: List[str],
-}
-
-fn try_help(prog: str) {
-    eprint("Try `{prog} --help' for more information.")
-}
-
-fn starts(s: str, prefix: str) -> bool {
-    let a = s.bytes()
-    let b = prefix.bytes()
-    if b.len > a.len { return false }
-    for i in 0..b.len {
-        if a[i] != b[i] { return false }
-    }
-    true
-}
-
-fn handled(letter: str) -> bool {
-    for l in ["c", "d", "t", "k", "f", "q", "v", "h", "H", "V", "L", "n", "N", "m", "M"] {
-        if l == letter { return true }
-    }
-    for l in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-        if l == letter { return true }
-    }
-    false
-}
-
-// One option letter that handled() accepts.
-fn apply(mut o: Opts, letter: str) {
-    if letter == "c" {
-        o.stdout = true
-    } else if letter == "d" {
-        o.decompress = true
-    } else if letter == "t" {
-        o.test = true
-    } else if letter == "k" {
-        o.keep = true
-    } else if letter == "f" {
-        o.force = true
-    } else if letter == "q" {
-        o.quiet = true
-        o.verbose = false
-    } else if letter == "v" {
-        o.verbose = true
-        o.quiet = false
-    } else if letter == "h" || letter == "H" {
-        if o.action == "" { o.action = "help" }
-    } else if letter == "V" || letter == "L" {
-        if o.action == "" { o.action = "version" }
-    } else if letter == "n" {
-        o.save_name = false
-        o.save_time = false
-    } else if letter == "N" {
-        o.save_name = true
-        o.save_time = true
-    } else if letter == "m" {
-        o.save_time = false
-    } else if letter == "M" {
-        o.save_time = true
-    } else {
-        // A level, 1 to 9; the last one given wins.
-        o.level = letter.bytes()[0] as int - 48
-    }
-}
-
-fn refuse(mut o: Opts, prog: str, text: str, with_try: bool) {
-    eprint("{prog}: {text}")
-    if with_try { try_help(prog) }
-    o.status = 1
-}
-
-fn parse(prog: str, args: List[str], name: str) -> Opts {
-    var o = Opts {
-        stdout: name == "zcat",
-        decompress: name == "gunzip" || name == "zcat",
-        test: false,
-        keep: false,
-        force: false,
-        quiet: false,
-        verbose: false,
-        level: 6,
-        save_name: true,
-        save_time: true,
-        action: "",
-        status: -1,
-        files: List[str](),
-    }
-    let names = long_names()
-    var options = true
-    for a in args {
-        let b = a.bytes()
-        if !options || b.len < 2 || b[0] as int != 45 {
-            (mut o.files).push(copy a)
-            continue
-        }
-        if a == "--" {
-            options = false
-            continue
-        }
-        if b[1] as int == 45 {
-            var eq = -1
-            for i in 2..b.len {
-                if eq < 0 && b[i] as int == 61 { eq = i }
-            }
-            let has_value = eq >= 0
-            let stop = if has_value then eq else b.len
-            let word = str_from_utf8(b[2..stop]) else ""
-            var matches = List[str]()
-            var exact = ""
-            for n in names {
-                if n == word { exact = copy n }
-                if starts(n, word) { (mut matches).push(copy n) }
-            }
-            if exact != "" { matches = [exact] }
-            if matches.len == 0 {
-                refuse(mut o, prog, "unrecognized option '{a}'", true)
-                return o
-            }
-            if matches.len > 1 {
-                var list = ""
-                for m in matches { list = "{list} '--{m}'" }
-                refuse(mut o, prog, "option '{a}' is ambiguous; possibilities:{list}", true)
-                return o
-            }
-            let long = matches[0]
-            let letter = long_short(long)
-            if has_value && letter != "S" && letter != "b" {
-                refuse(mut o, prog, "option '--{long}' doesn't allow an argument", true)
-                return o
-            }
-            if !handled(letter) {
-                refuse(mut o, prog, "option --{long} is not supported yet", false)
-                return o
-            }
-            apply(mut o, letter)
-            continue
-        }
-        for k in 1..b.len {
-            let letter = str_from_utf8([b[k]]) else "?"
-            if handled(letter) {
-                apply(mut o, letter)
-            } else if letter == "S" ||
-                letter == "b" ||
-                letter == "a" ||
-                letter == "l" ||
-                letter == "r" ||
-                letter == "Z" {
-                refuse(mut o, prog, "option -{letter} is not supported yet", false)
-                return o
-            } else {
-                refuse(mut o, prog, "invalid option -- '{letter}'", true)
-                return o
-            }
-        }
-    }
-    o
-}
-
 // 1 if either is an error, else 2 if either is a warning, else 0.
 fn combine(a: int, b: int) -> int {
     if a == 1 || b == 1 { return 1 }
@@ -298,8 +63,8 @@ fn show(prog: str, rep: gz.Report, quiet: bool) {
     }
 }
 
-fn decompress_stdin(prog: str, o: Opts) -> int {
-    let terminal = io.is_terminal(fs.stdin()) else false
+fn decompress_stdin(prog: str, o: cli.Options) -> int {
+    let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
         eprint("{prog}: compressed data not read from a terminal. Use -f to force decompression.")
         eprint("For help, type: {prog} -h")
@@ -333,9 +98,11 @@ fn ends(a: List[byte], b: List[byte]) -> bool {
 }
 
 // The output name for a compressed name, or "" for an unknown suffix:
-// .gz -gz .z _z (any case) are removed, .tgz and .taz become .tar.
-fn plain_name(path: str) -> str {
+// the suffix -S gave, then .gz -gz .z _z (any case), are removed, and .tgz
+// and .taz become .tar.
+fn plain_name(path: str, o: cli.Options) -> str {
     let b = path.bytes()
+    if ends(b, o.suffix) { return str_from_utf8(b[0..b.len - o.suffix.len]) else "" }
     let lower = lower_bytes(b)
     for s in [".gz", "-gz", ".z", "_z"] {
         let sb = s.bytes()
@@ -351,28 +118,50 @@ fn plain_name(path: str) -> str {
     ""
 }
 
+// A name as GNU gzip writes it in a message.
+fn shown(path: str) -> str {
+    cli.quote(path.bytes())
+}
+
 fn open_error(prog: str, path: str, e: str) -> int {
     var why = "Input/output error"
     if e == "not_found" { why = "No such file or directory" }
     if e == "denied" { why = "Permission denied" }
     if e == "exists" { why = "File exists" }
-    eprint("{prog}: {path}: {why}")
+    eprint("{prog}: {shown(path)}: {why}")
     1
 }
 
-fn decompress_file(prog: str, o: Opts, given: str) -> int {
+// With --synchronous, the output is put on the disk before it is closed.
+// Standard output may be a pipe or a terminal, which have no disk: a
+// refusal there is not an error (GNU gzip 1.15 exits 0 so on Linux).
+fn sync_stdout(o: cli.Options) {
+    if !o.synchronous { return }
+    var out = fs.stdout()
+    fs.sync(mut out) else |_| {}
+}
+
+fn sync_file(o: cli.Options, mut f: fs.File) -> bool {
+    if !o.synchronous { return true }
+    var ok = true
+    fs.sync(mut f) else |_| { ok = false }
+    ok
+}
+
+fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
     var path = given
-    if !fs.exists(path) && plain_name(path) == "" { path = "{given}.gz" }
+    if !fs.exists(path) && plain_name(path, o) == "" { path = "{given}.gz" }
     let info = fs.stat(path) else |e| { return open_error(prog, path, "{e}") }
     if o.stdout || o.test {
         var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
         var input = flate.input_file(f, 65536)
         let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose)
         fs.close(take f) else |_| {}
+        if !o.test { sync_stdout(o) }
         show(prog, rep, o.quiet)
         return rep.status
     }
-    let out = plain_name(path)
+    let out = plain_name(path, o)
     if out == "" {
         if !o.quiet { eprint("{prog}: {path}: unknown suffix -- ignored") }
         return 2
@@ -392,6 +181,7 @@ fn decompress_file(prog: str, o: Opts, given: str) -> int {
     var input = flate.input_file(f, 65536)
     let rep = gz.decode(mut input, w, true, path, o.verbose)
     fs.close(take f) else |_| {}
+    let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
     show(prog, rep, o.quiet)
     if rep.status == 1 {
@@ -412,8 +202,9 @@ fn decompress_file(prog: str, o: Opts, given: str) -> int {
 
 // The suffix path already has, as written in it, or "": one that
 // decompression would remove.
-fn suffix_of(path: str) -> str {
+fn suffix_of(path: str, o: cli.Options) -> str {
     let b = path.bytes()
+    if ends(b, o.suffix) { return str_from_utf8(o.suffix) else "" }
     let lower = lower_bytes(b)
     for s in [".gz", "-gz", ".z", "_z", ".tgz", ".taz"] {
         let sb = s.bytes()
@@ -422,8 +213,8 @@ fn suffix_of(path: str) -> str {
     ""
 }
 
-fn compress_stdin(prog: str, o: Opts) -> int {
-    let terminal = io.is_terminal(fs.stdout()) else false
+fn compress_stdin(prog: str, o: cli.Options) -> int {
+    let terminal = o.presume_tty || (io.is_terminal(fs.stdout()) else false)
     if terminal && !o.force {
         eprint("{prog}: compressed data not written to a terminal. Use -f to force compression.")
         eprint("For help, type: {prog} -h")
@@ -437,13 +228,14 @@ fn compress_stdin(prog: str, o: Opts) -> int {
         eprint("{prog}: stdout: write error")
         return 1
     }
+    sync_stdout(o)
     0
 }
 
-fn compress_file(prog: str, o: Opts, path: str) -> int {
+fn compress_file(prog: str, o: cli.Options, path: str) -> int {
     let info = fs.stat(path) else |e| { return open_error(prog, path, "{e}") }
     if !o.stdout && !o.force {
-        let suffix = suffix_of(path)
+        let suffix = suffix_of(path, o)
         if suffix != "" {
             if !o.quiet { eprint("{prog}: {path} already has {suffix} suffix -- unchanged") }
             return 0
@@ -470,9 +262,11 @@ fn compress_file(prog: str, o: Opts, path: str) -> int {
             return 1
         }
         fs.close(take f) else |_| {}
+        sync_stdout(o)
         return status
     }
-    let out = "{path}.gz"
+    let suffix = str_from_utf8(o.suffix) else ".gz"
+    let out = "{path}{suffix}"
     if fs.exists(out) {
         if !o.force {
             eprint("{prog}: {out} already exists;\tnot overwritten")
@@ -493,6 +287,7 @@ fn compress_file(prog: str, o: Opts, path: str) -> int {
         flate.Deflated { crc: 0, size: 0 }
     }
     fs.close(take f) else |_| {}
+    if !sync_file(o, mut w) { failed = true }
     fs.close(take w) else |_| { failed = true }
     if failed {
         eprint("{prog}: {path}: read or write error")
@@ -511,39 +306,81 @@ fn compress_file(prog: str, o: Opts, path: str) -> int {
     status
 }
 
+fn same(a: List[byte], s: str) -> bool {
+    let b = s.bytes()
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
 fn main() {
-    let name = base_name(env.arg0())
-    let prog = message_name(name)
-    let args = env.args()
+    let raw = env.args_bytes()
+    let arg0 = if raw.len > 0 then copy raw[0] else "gzip".bytes()
+    var args = List[List[byte]]()
+    for i in 1..raw.len { (mut args).push(copy raw[i]) }
+    let n = cli.names(arg0)
+    let prog = n.prog
     // GNU gzip's gunzip and zcat scripts answer --help and --version only as
     // the first argument; anything else reaches gzip.
-    if (name == "gunzip" || name == "zcat") && args.len > 0 {
-        if args[0] == "--help" {
-            help_text(name)
+    if (n.name == "gunzip" || n.name == "zcat") && args.len > 0 {
+        if same(args[0], "--help") {
+            help_text(n.name)
             return
         }
-        if args[0] == "--version" {
+        if same(args[0], "--version") {
             version_text()
             return
         }
     }
-    let o = parse(prog, args, name)
-    if o.status >= 0 {
-        process.exit(o.status)
+    let parsed = cli.parse(args, n)
+    if parsed.outcome == cli.STOP {
+        process.exit(1)
         return
     }
-    if o.action == "help" {
+    if parsed.outcome == cli.HELP {
         help_text(prog)
         return
     }
-    if o.action == "version" {
+    if parsed.outcome == cli.VERSION {
         version_text()
         return
     }
+    let o = parsed.opts
+    if cli.settle(o, n) == cli.STOP {
+        process.exit(1)
+        return
+    }
+    if o.rsyncable {
+        eprint("{prog}: option --rsyncable is not supported yet")
+        process.exit(1)
+        return
+    }
+    if o.list {
+        eprint("{prog}: option --list is not supported yet")
+        process.exit(1)
+        return
+    }
     let compress = !o.decompress && !o.test
-    var files = copy o.files
-    if files.len == 0 { files = ["-"] }
+    var files = List[str]()
     var status = 0
+    for given in o.files {
+        var text = true
+        let f = str_from_utf8(given) else |_| {
+            text = false
+            ""
+        }
+        if !text {
+            eprint(
+                "{prog}: {cli.quote(given)}: file names that are not UTF-8 are not supported yet",
+            )
+            status = 1
+            continue
+        }
+        (mut files).push(f)
+    }
+    if o.files.len == 0 { files = ["-"] }
     for f in files {
         var s = 0
         if compress {
