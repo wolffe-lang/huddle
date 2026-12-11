@@ -466,6 +466,10 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
     end_if_signalled(input, out)
     show(prog, rep, o.quiet)
     run.stop = rep.fatal
+    if rep.status == 1 && rep.late && rep.beyond && !rep.fatal {
+        fs.remove(path) else |_| {}
+        return 1
+    }
     if rep.status == 1 {
         fs.remove(out) else |_| {}
         return 1
