@@ -467,7 +467,12 @@ def compare(cases, left, right, label):
         bad = differences(case, want, got, sizes)
         if case.differ:
             # A self-test row of the harness's own: it must see a difference.
-            bad = [] if bad else ['nothing (expected a difference, saw none)']
+            if bad:
+                print('PASS %s (saw %s differ)' % (case.name, ', '.join(bad)), flush=True)
+            else:
+                failed += 1
+                print('FAIL %s: expected a difference, saw none' % case.name, flush=True)
+            continue
         if case.level is not None:
             gnu_total, ours = totals.get(case.level, (0, 0))
             totals[case.level] = (gnu_total + sum(g for g, _ in sizes), ours + sum(h for _, h in sizes))
