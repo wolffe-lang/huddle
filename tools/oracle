@@ -574,9 +574,168 @@ def env_cases():
     return out
 
 
+def crafted(data, name=None, mtime=0, comment=None):
+    """A member made here from RFC 1952's layout (Python's zlib for the
+    deflate stream): FNAME and MTIME as given, so decompression rows can
+    hold names and times GNU gzip would not write."""
+    flg = (8 if name is not None else 0) | (16 if comment is not None else 0)
+    body = zlib.compressobj(6, zlib.DEFLATED, -15)
+    stream = body.compress(data) + body.flush()
+    head = b'\x1f\x8b\x08' + bytes([flg]) + struct.pack('<I', mtime) + b'\x00\x03'
+    if name is not None:
+        head += name + b'\x00'
+    if comment is not None:
+        head += comment + b'\x00'
+    return head + stream + struct.pack('<II', zlib.crc32(data), len(data) & 0xffffffff)
+
+
+def header_cases():
+    """hdr-*: the header GNU gzip writes: the base name and the file's whole
+    seconds, -n, -N, -m and -M, standard input with no name or time, a fifo
+    or a device read with -c (its name, time 0), times outside 1 to 2^32-1
+    written as 0 with a warning, and names as they are."""
+    text = OPT_TEXT
+    out = []
+
+    def row(name, argv, setup, **kw):
+        kw.setdefault('compressed', True)
+        out.append(Case('hdr-' + name, ['gzip'] + argv, setup, **kw))
+
+    plain = make(file('a.txt', text))
+    fraction = make(file('a.txt', text, mtime_ns=T0 * 10**9 + 999999999))
+    row('base-name', ['-c', 'sub/dir/b.txt'], make(file('sub/dir/b.txt', text)))
+    row('dot-slash', ['-c', './a.txt'], plain)
+    row('dot-dot', ['-c', 'sub/../a.txt'], make(file('a.txt', text), folder('sub')))
+    row('fraction', ['-c', 'a.txt'], fraction)
+    row('fraction-in-place', ['a.txt'], fraction)
+    row('n', ['-n', '-c', 'a.txt'], plain)
+    row('N', ['-N', '-c', 'a.txt'], plain)
+    row('m', ['-m', '-c', 'a.txt'], plain)
+    row('M', ['-M', '-c', 'a.txt'], plain)
+    row('m-N', ['-m', '-N', '-c', 'a.txt'], plain)
+    row('n-M', ['-n', '-M', '-c', 'a.txt'], plain)
+    row('stdin', [], None, stdin=text)
+    row('stdin-N', ['-N'], None, stdin=text)
+    row('stdin-M', ['-M'], None, stdin=text)
+    row('stdin-dash', ['-c', '-'], None, stdin=text)
+    row('stdin-empty', [], None)
+    row('stdin-empty-9', ['-9'], None)
+    row('stdin-between', ['-c', 'a.txt', '-', 'a.txt'], plain, stdin=text)
+    row('empty-file', ['-c', 'e'], make(file('e', b'')))
+    row('empty-in-place', ['e'], make(file('e', b'')))
+    row('one-byte', ['-c', 'o'], make(file('o', b'x')))
+    row('fifo-c', ['-c', 'p'], make(fifo('p')), timeout=10)
+    row('fifo-c-N', ['-N', '-c', 'p'], make(fifo('p')), timeout=10)
+    row('device-c', ['-c', '/dev/null'], None)
+    row('utf8-name', ['-c', 'caf\u00e9.txt'], make(file('caf\u00e9.txt', text)))
+    row('space-name', ['-c', 'a b.txt'], make(file('a b.txt', text)))
+    row('long-name', ['-c', 'n' * 200], make(file('n' * 200, text)))
+    row('two-files', ['-c', 'a.txt', 'sub/b'], make(file('a.txt', text), file('sub/b', b'second\n')))
+    for name, seconds in (('zero', 0), ('negative', -1), ('negative-far', -86400 * 400), ('past-max', 2**32),
+                          ('max', 2**32 - 1), ('one', 1)):
+        timed = make(file('t', text, mtime_ns=seconds * 10**9))
+        row('time-' + name, ['-c', 't'], timed)
+        row('time-' + name + '-in-place', ['t'], timed)
+    timed = make(file('t', text, mtime_ns=0))
+    row('time-zero-n', ['-n', '-c', 't'], timed)
+    row('time-zero-m', ['-m', '-c', 't'], timed)
+    row('time-zero-q', ['-q', '-c', 't'], timed)
+    row('time-zero-k', ['-k', 't'], timed)
+    row('time-zero-then-good', ['-c', 't', 'a.txt'], make(file('t', text, mtime_ns=0), file('a.txt', text)))
+    row('time-negative-fraction', ['-c', 't'], make(file('t', text, mtime_ns=-1500000000)))
+    return out
+
+
+def output_cases():
+    """out-*: the files left behind: modes and both times kept to the
+    nanosecond both ways; decompression's name and time (the input's by
+    default; -N the header's base name, beside the input, and its time;
+    -M the time alone); outputs that exist; -k, -f and -c; and names in
+    messages as GNU gzip quotes them."""
+    text = OPT_TEXT
+    out = []
+
+    def row(name, argv, setup, program='gzip', **kw):
+        out.append(Case('out-' + name, [program] + argv, setup, **kw))
+
+    times = dict(mtime_ns=T0 * 10**9 + 123456789, atime_ns=(T0 - 777) * 10**9 + 987654321)
+    for mode in (0o600, 0o640, 0o755, 0o444, 0o700, 0o604):
+        m = '%03o' % mode
+        row('mode-%s' % m, ['a'], make(file('a', text, mode=mode, **times)), compressed=True,
+            atime=('a.gz',))
+        row('mode-%s-d' % m, ['a.gz'], make(file('a.gz', gnu_member(text, 6, 'a'), mode=mode, **times)),
+            program='gunzip', atime=('a',))
+    row('keep-times', ['-k', 'a'], make(file('a', text, **times)), compressed=True, atime=('a.gz',))
+    row('keep-times-d', ['-k', 'a.gz'], make(file('a.gz', gnu_member(text, 6, 'a'), **times)), program='gunzip',
+        atime=('a',))
+    member = crafted(text, b'evil.txt', 1500000000)
+    for name, fname in (('plain', b'evil.txt'), ('dotdot', b'../evil.txt'), ('slash', b'sub/evil.txt'),
+                        ('absolute', b'/tmp/evil.txt'), ('trailing-slash', b'dir/'), ('dot', b'.'),
+                        ('empty', b''), ('space', b'a b.txt'), ('newline', b'a\nb'), ('quote', b"it's"),
+                        ('long', b'q' * 240)):
+        m = crafted(text, fname, 1500000000)
+        row('N-' + name, ['-N', 'x.gz'], make(file('x.gz', m, **times)), program='gunzip')
+    # The stored name's last component (after leading slashes, and after
+    # the last slash with something after it), whatever is left of it.
+    for name, fname in (('trailing-slash-two', b'a/b/'), ('root', b'/'), ('slashes-after', b'a//'),
+                        ('dot-slash', b'./'), ('dir-dot', b'x/.'), ('dotdot-alone', b'..'), ('hidden', b'.hidden'),
+                        ('deep', b'a/b/c'), ('self', b'x.gz')):
+        row('N-' + name, ['-N', 'x.gz'], make(file('x.gz', crafted(text, fname, 1500000000), **times)),
+            program='gunzip')
+    row('default-ignores-name', ['x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('N-time-zero', ['-N', 'x.gz'], make(file('x.gz', crafted(text, b'evil.txt', 0), **times)),
+        program='gunzip')
+    row('N-no-name', ['-N', 'x.gz'], make(file('x.gz', crafted(text, None, 1500000000), **times)),
+        program='gunzip')
+    row('M', ['-M', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('m-N', ['-N', '-m', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('N-then-n', ['-N', '-n', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('N-keep', ['-N', '-k', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('N-c', ['-N', '-c', 'x.gz'], make(file('x.gz', member, **times)), program='gunzip')
+    row('N-in-dir', ['-N', 'sub/x.gz'], make(file('sub/x.gz', member, **times)), program='gunzip')
+    row('N-exists', ['-N', 'x.gz'], make(file('x.gz', member, **times), file('evil.txt', b'old')),
+        program='gunzip')
+    row('N-exists-f', ['-N', '-f', 'x.gz'], make(file('x.gz', member, **times), file('evil.txt', b'old')),
+        program='gunzip')
+    row('N-same-name', ['-N', 'evil.txt.gz'], make(file('evil.txt.gz', member, **times)), program='gunzip')
+    row('N-two', ['-N', 'x.gz', 'y.gz'], make(file('x.gz', member, **times),
+                                               file('y.gz', crafted(text, b'evil.txt', 1400000000))),
+        program='gunzip')
+    exists = make(file('a', text), file('a.gz', b'old'))
+    row('exists', ['a'], exists, compressed=True)
+    row('exists-q', ['-q', 'a'], exists, compressed=True)
+    row('exists-f', ['-f', 'a'], exists, compressed=True)
+    row('exists-k', ['-k', 'a'], exists, compressed=True)
+    row('exists-two', ['a', 'b'], make(file('a', text), file('a.gz', b'old'), file('b', text)), compressed=True)
+    dexists = make(file('a.gz', gnu_member(text, 6, 'a')), file('a', b'old'))
+    row('exists-d', ['a.gz'], dexists, program='gunzip')
+    row('exists-d-q', ['-q', 'a.gz'], dexists, program='gunzip')
+    row('exists-d-f', ['-f', 'a.gz'], dexists, program='gunzip')
+    row('exists-is-dir', ['x.gz'], make(file('x.gz', gnu_member(text, 6, 'x')), folder('x')), program='gunzip')
+    row('exists-is-dir-f', ['-f', 'x.gz'], make(file('x.gz', gnu_member(text, 6, 'x')), folder('x')),
+        program='gunzip')
+    row('exists-is-dir-compress', ['a'], make(file('a', text), folder('a.gz')))
+    for name, fname in (('space', 'a b'), ('quote', "it's"), ('dollar', 'a$b'), ('newline', 'a\nb'),
+                        ('utf8', 'caf\u00e9'), ('tilde', '~a'), ('colon', 'a:b')):
+        row('quote-exists-' + name, [fname], make(file(fname, text), file(fname + '.gz', b'old')),
+            compressed=True)
+        row('quote-missing-' + name, [fname], None)
+    row('c-keeps-input', ['-c', 'a'], make(file('a', text, **times)), compressed=True, atime=())
+    row('c-two', ['-c', 'a', 'b'], make(file('a', text), file('b', text)), compressed=True)
+    row('c-missing-between', ['-c', 'a', 'nofile', 'b'], make(file('a', text), file('b', text)), compressed=True)
+    row('dc-two', ['-dc', 'a.gz', 'b.gz'], make(file('a.gz', gnu_member(text, 6, 'a')),
+                                                file('b.gz', gnu_member(b'b\n', 1, 'b'))))
+    row('in-place-dir', ['sub/a'], make(file('sub/a', text)), compressed=True)
+    row('unwritable-dir', ['ro/a'], make(file('ro/a', text), folder('ro', 0o555)))
+    row('unwritable-dir-d', ['ro/a.gz'], make(file('ro/a.gz', gnu_member(text, 6, 'a')), folder('ro', 0o555)),
+        program='gunzip')
+    row('unwritable-dir-c', ['-c', 'ro/a'], make(file('ro/a', text), folder('ro', 0o555)), compressed=True)
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
-            name_cases() + env_cases())
+            name_cases() + env_cases() + header_cases() + output_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
