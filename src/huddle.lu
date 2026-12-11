@@ -348,6 +348,15 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
         if verdict == WALK { return walk(prog, o, path, false, mut read_one, mut run) }
         return verdict
     }
+    // A name without a known suffix is left alone in place, and under -r
+    // when testing or listing too (not to standard output), with a warning
+    // that -q silences, its status included; under -r only -v asks for it.
+    if (to_file || o.recursive && !o.stdout) && plain_name(path, o) == "" {
+        fs.close(take f) else |_| {}
+        if o.quiet || o.recursive && !o.verbose { return 0 }
+        eprint("{prog}: {shown(path)}: unknown suffix -- ignored")
+        return 2
+    }
     if o.list {
         var input = flate.input_file(f, 65536)
         var plain = plain_name(path, o)
@@ -384,13 +393,6 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
         return rep.status
     }
     var out = plain_name(path, o)
-    if out == "" {
-        fs.close(take f) else |_| {}
-        // A warning that -q (or -r) silences entirely, its status included.
-        if o.quiet || o.recursive { return 0 }
-        eprint("{prog}: {shown(path)}: unknown suffix -- ignored")
-        return 2
-    }
     // -N gives the output the stored name's last component, beside the
     // input, and its time; -M the time alone. A time of 0 is none.
     var restore = -1
@@ -574,7 +576,8 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool, mut r
         let suffix = suffix_of(path, o)
         if suffix != "" {
             fs.close(take f) else |_| {}
-            if !o.quiet && !o.recursive {
+            // Under -r, only -v asks for the note.
+            if !o.quiet && (!o.recursive || o.verbose) {
                 eprint("{prog}: {shown(path)} already has {shown(suffix)} suffix -- unchanged")
             }
             return 0
