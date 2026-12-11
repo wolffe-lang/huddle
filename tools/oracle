@@ -399,6 +399,7 @@ def ended(code):
 def reached(path, size, deadline, running):
     """Wait until the file at path holds size bytes, while running() says
     the program is still there; whether it did before the deadline."""
+    return False
     while time.monotonic() < deadline and running():
         try:
             if path.stat().st_size >= size:
