@@ -97,14 +97,20 @@ fn ends(a: List[byte], b: List[byte]) -> bool {
     a[a.len - b.len - 1] as int != 47
 }
 
+// The suffixes decompression removes, after -S's own; any case (.Z is .z).
+fn known_suffixes() -> List[str] {
+    [".gz", "-gz", ".z", "-z", "_z"]
+}
+
 // The output name for a compressed name, or "" for an unknown suffix:
-// the suffix -S gave, then .gz -gz .z _z (any case), are removed, and .tgz
-// and .taz become .tar.
+// the suffix -S gave, then .gz -gz .z -z _z, are removed (in any case), and
+// .tgz and .taz become .tar.
 fn plain_name(path: str, o: cli.Options) -> str {
     let b = path.bytes()
-    if ends(b, o.suffix) { return str_from_utf8(b[0..b.len - o.suffix.len]) else "" }
     let lower = lower_bytes(b)
-    for s in [".gz", "-gz", ".z", "_z"] {
+    let own = lower_bytes(o.suffix)
+    if ends(lower, own) { return str_from_utf8(b[0..b.len - own.len]) else "" }
+    for s in known_suffixes() {
         let sb = s.bytes()
         if ends(lower, sb) { return str_from_utf8(b[0..b.len - sb.len]) else "" }
     }
@@ -164,7 +170,7 @@ fn sync_file(o: cli.Options, mut f: fs.File) -> bool {
 
 fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
     var path = given
-    if !fs.exists(path) && plain_name(path, o) == "" { path = "{given}.gz" }
+    if !fs.exists(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
     let info = fs.stat(path) else |_| { return open_error(prog, path) }
     if o.stdout || o.test {
         var f = fs.open(path) else |_| { return open_error(prog, path) }
@@ -177,7 +183,9 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
     }
     var out = plain_name(path, o)
     if out == "" {
-        if !o.quiet { eprint("{prog}: {path}: unknown suffix -- ignored") }
+        // A warning that -q silences entirely, its status included.
+        if o.quiet { return 0 }
+        eprint("{prog}: {shown(path)}: unknown suffix -- ignored")
         return 2
     }
     // -N gives the output the stored name's last component, beside the
@@ -227,6 +235,21 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
     rep.status
 }
 
+// The compressed file a name with no suffix stands for: the name with
+// -S's suffix, .gz, .z, -z or .Z, the first that is there; with none there,
+// the first of them, which the missing-file message names.
+fn find_compressed(given: str, o: cli.Options) -> str {
+    let own = str_from_utf8(o.suffix) else ".gz"
+    var tries = [own]
+    for s in [".gz", ".z", "-z", ".Z"] {
+        if s != own { (mut tries).push(s) }
+    }
+    for s in tries {
+        if fs.exists("{given}{s}") { return "{given}{s}" }
+    }
+    "{given}{own}"
+}
+
 // The directory part of path, its last slash included ("" for none).
 fn dir_part(path: str) -> str {
     let b = path.bytes()
@@ -262,9 +285,10 @@ fn last_component(name: List[byte]) -> List[byte] {
 // decompression would remove.
 fn suffix_of(path: str, o: cli.Options) -> str {
     let b = path.bytes()
-    if ends(b, o.suffix) { return str_from_utf8(o.suffix) else "" }
     let lower = lower_bytes(b)
-    for s in [".gz", "-gz", ".z", "_z", ".tgz", ".taz"] {
+    let own = lower_bytes(o.suffix)
+    if ends(lower, own) { return str_from_utf8(b[b.len - own.len..b.len]) else "" }
+    for s in [".gz", "-gz", ".z", "-z", "_z", ".tgz", ".taz"] {
         let sb = s.bytes()
         if ends(lower, sb) { return str_from_utf8(b[b.len - sb.len..b.len]) else "" }
     }
@@ -296,7 +320,9 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> in
     if !o.stdout && !o.force {
         let suffix = suffix_of(path, o)
         if suffix != "" {
-            if !o.quiet { eprint("{prog}: {path} already has {suffix} suffix -- unchanged") }
+            if !o.quiet {
+                eprint("{prog}: {shown(path)} already has {shown(suffix)} suffix -- unchanged")
+            }
             return 0
         }
     }
