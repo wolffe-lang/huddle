@@ -6,7 +6,10 @@ memory-4g-c writes the zeros into huddle's `gzip -c` (the default level) and
 keeps its member in a file; the member's trailer must hold the zeros' CRC-32
 and the length 1 (4 GiB + 1 modulo 2^32), and GNU gzip's `-t` must accept
 it. memory-4g-dc sends that member through huddle's `gzip -dc` and reads its
-output back here, counting it and checking that every byte is zero. Each
+output back here, counting it and checking that every byte is zero.
+list-4g lists the member with huddle's `gzip -l` and GNU gzip's: the
+uncompressed column is the bytes decoded (4294967297), not the trailer's
+length, and the two listings are equal byte for byte. Each
 huddle runs under /usr/bin/time, a small parent, so the peak is huddle's own
 and not inherited from this script; the same parent around /usr/bin/true gives
 the floor, printed beside. Each peak must be under the limit (32 MiB).
@@ -130,6 +133,25 @@ def main():
                                                                               args.limit_kib))
     else:
         print('FAIL memory-4g-dc')
+        failed += 1
+
+    # -l decodes the member whole: the count, not the trailer's length.
+    start = time.monotonic()
+    ours = subprocess.run([huddle, '-l', str(member)], env=env, cwd=WORK, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE)
+    seconds = time.monotonic() - start
+    theirs = subprocess.run([str(args.gnu), '-l', str(member)], env=env, cwd=WORK, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    lines = ours.stdout.decode('utf-8', 'replace').splitlines()
+    listed = lines[-1].split()[1] if len(lines) == 2 and len(lines[-1].split()) >= 2 else ''
+    print('list-4g %s' % json.dumps(dict(status=ours.returncode, listed=listed, seconds=round(seconds, 1),
+                                         gnu_status=theirs.returncode)), flush=True)
+    if (ours.returncode, ours.stdout, ours.stderr) == (theirs.returncode, theirs.stdout, theirs.stderr) and \
+            listed == str(args.size):
+        print('PASS list-4g %s bytes listed, as GNU gzip lists them' % listed)
+    else:
+        print('FAIL list-4g: huddle %r %r, gnu %r %r' % (ours.stdout[-120:], ours.stderr[-120:], theirs.stdout[-120:],
+                                                          theirs.stderr[-120:]))
         failed += 1
     member.unlink()
     return 1 if failed else 0
