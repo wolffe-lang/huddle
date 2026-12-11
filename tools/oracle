@@ -333,6 +333,7 @@ def run(case, side, bindir):
         case.setup(work)
     env = {'PATH': '%s:/usr/bin:/bin' % bindir, 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh',
            'HOME': str(home), 'TMPDIR': str(home)}
+    env.update(case.env)
     # The program is found as a shell finds it, by its name through PATH, so
     # its argv[0] is that name: GNU gzip's option errors print argv[0] as given.
     try:
