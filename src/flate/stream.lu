@@ -6,6 +6,7 @@
 // pieces, with the running CRC-32 and count.
 
 use std.fs
+use std.signal
 
 /// The input ran out, or reading it failed.
 pub error ReadErrors = {truncated, io}
@@ -13,7 +14,9 @@ pub error ReadErrors = {truncated, io}
 /// Compressed bytes being read: the current chunk, the next bit in it, and
 /// how many bytes came before it. lookahead makes inflate decode a symbol
 /// only while the input holds the bits GNU gzip looks at first (a gzip
-/// member's reader sets it; a raw stream is read to its last bit).
+/// member's reader sets it; a raw stream is read to its last bit). watch is
+/// a set of signals listened for while an output file is written; one that
+/// comes ends the reading at the next chunk, kept in caught.
 pub struct Input {
     file: fs.File,
     from_file: bool,
@@ -26,6 +29,8 @@ pub struct Input {
     taken: int,
     ended: bool,
     lookahead: bool,
+    watch: int,
+    caught: int,
 }
 
 fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Input {
@@ -43,6 +48,8 @@ fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Inpu
         taken: 0,
         ended: false,
         lookahead: false,
+        watch: 0,
+        caught: 0,
     }
 }
 
@@ -56,10 +63,21 @@ pub fn input_bytes(data: List[byte], chunk: int) -> Input {
     input_with(fs.stdin(), false, data, chunk)
 }
 
+// A signal in watch that has come ends the reading: it is kept in caught
+// and the read answers io, so whoever is writing can remove its output.
+fn heard(mut r: Input) -> bool {
+    if r.watch == 0 { return false }
+    let m = signal.poll(r.watch) else |_| { 0 }
+    if m == 0 { return false }
+    r.caught = m
+    true
+}
+
 // The next chunk into buf, once every byte of the last is used; false at
 // the end of the input.
 fn refill(mut r: Input) -> bool ! {io} {
     if r.ended { return false }
+    if heard(mut r) { return io }
     var n = 0
     if r.from_file {
         n = fs.read_into(mut r.file, mut r.buf, r.chunk) else |e| match e {
@@ -95,6 +113,7 @@ pub fn input_more(mut r: Input) -> bool ! {io} {
 pub fn input_has_bits(mut r: Input, bits: int) -> bool ! {io} {
     while (r.buf.len - r.pos) * 8 - r.bit < bits {
         if r.ended { return false }
+        if heard(mut r) { return io }
         var next = List[byte]()
         var n = 0
         if r.from_file {
