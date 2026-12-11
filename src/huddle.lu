@@ -352,7 +352,7 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
         var input = flate.input_file(f, 65536)
         var plain = plain_name(path, o)
         if plain == "" { plain = copy path }
-        let s = list_input(prog, o, mut input, path, shown(plain), info.mtime_s, mut run)
+        let s = list_input(prog, o, mut input, shown(path), shown(plain), info.mtime_s, mut run)
         fs.close(take f) else |_| {}
         return s
     }
@@ -360,7 +360,15 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
         var input = flate.input_file(f, 65536)
         // -f passes what is not a member through, to standard output or a test.
         let marker = if o.verbose then "{shown(path)}:\t" else ""
-        let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose, pass_mode(o), marker)
+        let rep = gz.decode(
+            mut input,
+            fs.stdout(),
+            !o.test,
+            shown(path),
+            o.verbose,
+            pass_mode(o),
+            marker,
+        )
         fs.close(take f) else |_| {}
         if !o.test { sync_stdout(o) }
         show(prog, rep, o.quiet)
@@ -422,7 +430,7 @@ fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool, mu
     }
     var input = flate.input_file(f, 65536)
     let marker = if o.verbose then "{shown(path)}:\t" else ""
-    let rep = gz.decode(mut input, w, true, path, o.verbose, gz.NO_PASS, marker)
+    let rep = gz.decode(mut input, w, true, shown(path), o.verbose, gz.NO_PASS, marker)
     fs.close(take f) else |_| {}
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
