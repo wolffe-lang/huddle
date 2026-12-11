@@ -42,6 +42,7 @@ import pty
 import random
 import select
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -370,7 +371,11 @@ def run(case, side, bindir):
     # The program is found as a shell finds it, by its name through PATH, so
     # its argv[0] is that name: GNU gzip's option errors print argv[0] as given.
     try:
-        if case.tty:
+        if case.interrupt:
+            status, out, err = interrupted(case, work, env)
+        elif case.close_after is not None:
+            status, out, err = closed_pipe(case, work, env)
+        elif case.tty:
             status, out, err = on_terminal(case, work, env)
         else:
             done = subprocess.run(case.argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE,
@@ -382,6 +387,106 @@ def run(case, side, bindir):
         status, out, err = 'cannot run: %s' % error.strerror, b'', b''
     return {'status': status, 'stdout': out, 'stderr': err,
             'tree': tree(work, case.compressed, {path for path, _ in case.links}, case.atime, case.owners)}
+
+
+def ended(code):
+    """A wait status as a row reads it: the exit status, or 'signal N'."""
+    if os.WIFSIGNALED(code):
+        return 'signal %d' % os.WTERMSIG(code)
+    return os.WEXITSTATUS(code)
+
+
+def reached(path, size, deadline, running):
+    """Wait until the file at path holds size bytes, while running() says
+    the program is still there; whether it did before the deadline."""
+    while time.monotonic() < deadline and running():
+        try:
+            if path.stat().st_size >= size:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.005)
+    return False
+
+
+def interrupted(case, work, env):
+    """Run a case and deliver its interrupt once its output has grown: 0x03
+    into the pty that is the program's controlling terminal, or one signal
+    to the program's own pid, which this function recorded when it started
+    it. A program that finished first has the status 'finished first'."""
+    how, path, size = case.interrupt
+    deadline = time.monotonic() + case.timeout
+    if how == 'pty':
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                os.chdir(work)
+                os.execvpe(case.argv[0], case.argv, env)
+            finally:
+                os._exit(127)
+        state = {'code': None}
+
+        def running():
+            if state['code'] is None:
+                waited, code = os.waitpid(pid, os.WNOHANG)
+                if waited:
+                    state['code'] = code
+            return state['code'] is None
+        sent = reached(work / path, size, deadline, running) and running()
+        if sent:
+            os.write(master, b'\x03')
+        got = bytearray()
+        while time.monotonic() < deadline:
+            try:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                chunk = os.read(master, 65536) if ready else None
+            except OSError:
+                chunk = b''
+            if chunk == b'' or (chunk is None and not running()):
+                break
+            if chunk:
+                got += chunk
+        while running() and time.monotonic() < deadline:
+            # The terminal can close a moment before the child can be waited for.
+            time.sleep(0.005)
+        if running():
+            # Past the deadline: the harness ends its own child and says so.
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            os.close(master)
+            return 'timeout', bytes(got), b''
+        os.close(master)
+        return (ended(state['code']) if sent else 'finished first'), bytes(got), b''
+    child = subprocess.Popen(case.argv, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+    recorded = child.pid
+    sent = False
+    if reached(work / path, size, deadline, lambda: child.poll() is None) and child.poll() is None:
+        os.kill(recorded, getattr(signal, 'SIG' + how))
+        sent = True
+    try:
+        out, err = child.communicate(timeout=max(1.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        os.kill(recorded, signal.SIGKILL)
+        out, err = child.communicate()
+        return 'timeout', out, err
+    status = ('signal %d' % -child.returncode if child.returncode < 0 else child.returncode) if sent else 'finished first'
+    return status, out, err
+
+
+def closed_pipe(case, work, env):
+    """Read close_after bytes of a case's standard output, close the pipe,
+    and let the program run on to its end."""
+    child = subprocess.Popen(case.argv, cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+    child.stdin.write(case.stdin)
+    child.stdin.close()
+    out = child.stdout.read(case.close_after)
+    child.stdout.close()
+    err = child.stderr.read()
+    child.stderr.close()
+    code = child.wait(timeout=case.timeout)
+    return ('signal %d' % -code if code < 0 else code), out, err
 
 
 def on_terminal(case, work, env):
