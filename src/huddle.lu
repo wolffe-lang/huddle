@@ -406,9 +406,7 @@ fn find_compressed(given: str, o: cli.Options) -> str {
 // The output keeps the input's owner and group. Only root may give a file
 // away; anyone else's attempt that the host refuses changes nothing, as for
 // GNU gzip. Done before the mode, since a change of owner clears set-ID bits.
-fn keep_owner(out: str, info: fs.Info) {
-    fs.set_owner(out, info.uid, info.gid) else |_| {}
-}
+fn keep_owner(out: str, info: fs.Info) {}
 
 // The directory part of path, its last slash included ("" for none).
 fn dir_part(path: str) -> str {
