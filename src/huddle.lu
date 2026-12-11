@@ -123,13 +123,27 @@ fn shown(path: str) -> str {
     cli.quote(path.bytes())
 }
 
-fn open_error(prog: str, path: str, e: str) -> int {
-    var why = "Input/output error"
-    if e == "not_found" { why = "No such file or directory" }
-    if e == "denied" { why = "Permission denied" }
-    if e == "exists" { why = "File exists" }
-    eprint("{prog}: {shown(path)}: {why}")
+// The host's words for the last call that failed, as GNU gzip prints them.
+fn host_error() -> str {
+    os_error_text(os_error())
+}
+
+// A file that could not be opened, read or removed: status 1.
+fn open_error(prog: str, path: str) -> int {
+    eprint("{prog}: {shown(path)}: {host_error()}")
     1
+}
+
+// An output that could not be made: GNU gzip starts this one on a new line.
+fn create_error(prog: str, path: str) -> int {
+    eprint("\n{prog}: {shown(path)}: {host_error()}")
+    1
+}
+
+// An output already there, kept unless -f: a warning even under -q.
+fn exists_warning(prog: str, path: str) -> int {
+    eprint("{prog}: {shown(path)} already exists;\tnot overwritten")
+    2
 }
 
 // With --synchronous, the output is put on the disk before it is closed.
@@ -151,9 +165,9 @@ fn sync_file(o: cli.Options, mut f: fs.File) -> bool {
 fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
     var path = given
     if !fs.exists(path) && plain_name(path, o) == "" { path = "{given}.gz" }
-    let info = fs.stat(path) else |e| { return open_error(prog, path, "{e}") }
+    let info = fs.stat(path) else |_| { return open_error(prog, path) }
     if o.stdout || o.test {
-        var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
+        var f = fs.open(path) else |_| { return open_error(prog, path) }
         var input = flate.input_file(f, 65536)
         let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose)
         fs.close(take f) else |_| {}
@@ -161,22 +175,37 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
         show(prog, rep, o.quiet)
         return rep.status
     }
-    let out = plain_name(path, o)
+    var out = plain_name(path, o)
     if out == "" {
         if !o.quiet { eprint("{prog}: {path}: unknown suffix -- ignored") }
         return 2
     }
-    if fs.exists(out) {
-        if !o.force {
-            eprint("{prog}: {out} already exists;\tnot overwritten")
-            return 2
+    // -N gives the output the stored name's last component, beside the
+    // input, and its time; -M the time alone. A time of 0 is none.
+    var restore = -1
+    let want_name = cli.keeps_name(o, false)
+    let want_time = cli.keeps_time(o, false)
+    if want_name || want_time {
+        let st = gz.stored(path)
+        if st.found && want_name && st.named {
+            var text = true
+            let base = str_from_utf8(last_component(st.name)) else |_| {
+                text = false
+                ""
+            }
+            if text { out = "{dir_part(path)}{base}" }
         }
-        fs.remove(out) else |e| { return open_error(prog, out, "{e}") }
+        if st.found && want_time && st.mtime != 0 { restore = st.mtime }
     }
-    var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
-    var w = fs.create_new_with_mode(out, info.mode & 511) else |e| {
+    if fs.exists(out) {
+        if !o.force { return exists_warning(prog, out) }
+        fs.remove(out) else |_| { return open_error(prog, out) }
+    }
+    var f = fs.open(path) else |_| { return open_error(prog, path) }
+    var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
+        let failed = create_error(prog, out)
         fs.close(take f) else |_| {}
-        return open_error(prog, out, "{e}")
+        return failed
     }
     var input = flate.input_file(f, 65536)
     let rep = gz.decode(mut input, w, true, path, o.verbose)
@@ -189,15 +218,44 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
         return 1
     }
     fs.set_mode(out, info.mode & 4095) else |_| {}
-    fs.set_times(
-        out,
-        fs.time(info.atime_s, info.atime_ns),
-        fs.time(info.mtime_s, info.mtime_ns),
-    ) else |_| {}
+    var stamp = fs.time(info.mtime_s, info.mtime_ns)
+    if restore >= 0 { stamp = fs.time(restore, 0) }
+    fs.set_times(out, fs.time(info.atime_s, info.atime_ns), stamp) else |_| {}
     if !o.keep {
-        fs.remove(path) else |e| { return open_error(prog, path, "{e}") }
+        fs.remove(path) else |_| { return open_error(prog, path) }
     }
     rep.status
+}
+
+// The directory part of path, its last slash included ("" for none).
+fn dir_part(path: str) -> str {
+    let b = path.bytes()
+    var cut = 0
+    for i in 0..b.len {
+        if b[i] as int == 47 { cut = i + 1 }
+    }
+    str_from_utf8(b[0..cut]) else ""
+}
+
+// The last component of a stored name, as GNU gzip 1.15 takes it
+// (measured): after any leading slashes, and after the last run of slashes
+// that has something else after it. "a/b/" is "b/", "a//" stays, "/" is "".
+fn last_component(name: List[byte]) -> List[byte] {
+    var start = 0
+    while start < name.len && name[start] as int == 47 { start += 1 }
+    var base = start
+    var i = start
+    while i < name.len {
+        if name[i] as int == 47 {
+            var j = i
+            while j < name.len && name[j] as int == 47 { j += 1 }
+            if j < name.len { base = j }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    name[base..name.len]
 }
 
 // The suffix path already has, as written in it, or "": one that
@@ -213,7 +271,7 @@ fn suffix_of(path: str, o: cli.Options) -> str {
     ""
 }
 
-fn compress_stdin(prog: str, o: cli.Options) -> int {
+fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdout()) else false)
     if terminal && !o.force {
         eprint("{prog}: compressed data not written to a terminal. Use -f to force compression.")
@@ -222,8 +280,9 @@ fn compress_stdin(prog: str, o: cli.Options) -> int {
     }
     var input = flate.input_file(fs.stdin(), 65536)
     var out = flate.bits_file(fs.stdout())
-    // Standard input has neither a name nor a time in the header.
-    let origin = gz.Origin { named: false, name: "", mtime: 0 }
+    // Standard input has no time in the header, and no name until a file
+    // has been read in the same run; then GNU gzip names it "stdin".
+    let origin = gz.Origin { named: after_file && cli.keeps_name(o, true), name: "stdin", mtime: 0 }
     let _ = gz.encode(mut input, mut out, origin, o.level) else |_| {
         eprint("{prog}: stdout: write error")
         return 1
@@ -232,8 +291,8 @@ fn compress_stdin(prog: str, o: cli.Options) -> int {
     0
 }
 
-fn compress_file(prog: str, o: cli.Options, path: str) -> int {
-    let info = fs.stat(path) else |e| { return open_error(prog, path, "{e}") }
+fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> int {
+    let info = fs.stat(path) else |_| { return open_error(prog, path) }
     if !o.stdout && !o.force {
         let suffix = suffix_of(path, o)
         if suffix != "" {
@@ -243,17 +302,25 @@ fn compress_file(prog: str, o: cli.Options, path: str) -> int {
     }
     var status = 0
     var mtime = 0
-    if o.save_time {
+    // Only a regular file's time is saved; a fifo's or a device's is 0.
+    if cli.keeps_time(o, true) && info.kind == 0 {
         if info.mtime_s >= 1 && info.mtime_s <= 4294967295 {
             mtime = info.mtime_s
         } else {
-            eprint("{prog}: {path}: warning: file timestamp out of range for gzip format")
+            if !o.quiet {
+                eprint(
+                    "{prog}: {shown(path)}: warning: file timestamp out of range for gzip format",
+                )
+            }
             status = 2
         }
     }
-    let origin = gz.Origin { named: o.save_name, name: base_name(path), mtime: mtime }
+    let origin = gz.Origin { named: cli.keeps_name(o, true), name: base_name(path), mtime: mtime }
     if o.stdout {
-        var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
+        // Opened without waiting for a writer (a fifo), then read as usual.
+        var f = fs.open_mode(path, 5) else |_| { return open_error(prog, path) }
+        fs.set_nonblock(mut f, false) else |_| {}
+        read_one = true
         var input = flate.input_file(f, 65536)
         var out = flate.bits_file(fs.stdout())
         let _ = gz.encode(mut input, mut out, origin, o.level) else |_| {
@@ -268,16 +335,15 @@ fn compress_file(prog: str, o: cli.Options, path: str) -> int {
     let suffix = str_from_utf8(o.suffix) else ".gz"
     let out = "{path}{suffix}"
     if fs.exists(out) {
-        if !o.force {
-            eprint("{prog}: {out} already exists;\tnot overwritten")
-            return 2
-        }
-        fs.remove(out) else |e| { return open_error(prog, out, "{e}") }
+        if !o.force { return exists_warning(prog, out) }
+        fs.remove(out) else |_| { return open_error(prog, out) }
     }
-    var f = fs.open(path) else |e| { return open_error(prog, path, "{e}") }
-    var w = fs.create_new_with_mode(out, info.mode & 511) else |e| {
+    var f = fs.open(path) else |_| { return open_error(prog, path) }
+    read_one = true
+    var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
+        let failed = create_error(prog, out)
         fs.close(take f) else |_| {}
-        return open_error(prog, out, "{e}")
+        return failed
     }
     var input = flate.input_file(f, 65536)
     var packed = flate.bits_file(w)
@@ -301,7 +367,7 @@ fn compress_file(prog: str, o: cli.Options, path: str) -> int {
         fs.time(info.mtime_s, info.mtime_ns),
     ) else |_| {}
     if !o.keep {
-        fs.remove(path) else |e| { return open_error(prog, path, "{e}") }
+        fs.remove(path) else |_| { return open_error(prog, path) }
     }
     status
 }
@@ -381,10 +447,15 @@ fn main() {
         (mut files).push(f)
     }
     if o.files.len == 0 { files = ["-"] }
+    var read_one = false
     for f in files {
         var s = 0
         if compress {
-            s = if f == "-" then compress_stdin(prog, o) else compress_file(prog, o, f)
+            if f == "-" {
+                s = compress_stdin(prog, o, read_one)
+            } else {
+                s = compress_file(prog, o, f, mut read_one)
+            }
         } else {
             s = if f == "-" then decompress_stdin(prog, o) else decompress_file(prog, o, f)
         }

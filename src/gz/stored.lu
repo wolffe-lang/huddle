@@ -1,0 +1,64 @@
+// The first member's stored name and time, read from the head of a file
+// before it is decompressed in place: gunzip -N restores both and -M the
+// time (RFC 1952 §2.3: MTIME, then FNAME after an FEXTRA field).
+
+use std.fs
+
+/// What the first member's header holds: whether it could be read at all,
+/// whether it names its input, the name's bytes, and its time (0: none).
+pub struct Stored {
+    found: bool,
+    named: bool,
+    name: List[byte],
+    mtime: int,
+}
+
+fn nothing() -> Stored {
+    Stored { found: false, named: false, name: List[byte](), mtime: 0 }
+}
+
+/// The stored name and time of the member at the start of path.
+pub fn stored(path: str) -> Stored {
+    var f = fs.open(path) else |_| { return nothing() }
+    var head = List[byte]()
+    // A name ends at its zero byte; read until one is past the fixed
+    // fields, the extra field and the name, or 1 MiB has been read.
+    var done = false
+    while !done && head.len < 1048576 {
+        let chunk = fs.read_chunk(mut f, 65536) else |_| {
+            done = true
+            List[byte]()
+        }
+        for v in chunk { (mut head).push(v) }
+        if chunk.len == 0 { done = true }
+        if head.len >= 12 && head[3] as int & 8 != 0 {
+            var p = 10
+            if head[3] as int & 4 != 0 { p = 12 + (head[10] as int | head[11] as int << 8) }
+            for i in p..head.len {
+                if head[i] as int == 0 { done = true }
+            }
+        } else if head.len >= 10 {
+            done = true
+        }
+    }
+    fs.close(take f) else |_| {}
+    if head.len < 10 || head[0] as int != 31 || head[1] as int != 139 || head[2] as int != 8 {
+        return nothing()
+    }
+    let flg = head[3] as int
+    let mtime = head[4] as int | head[5] as int << 8 | head[6] as int << 16 | head[7] as int << 24
+    if flg & 8 == 0 {
+        return Stored { found: true, named: false, name: List[byte](), mtime: mtime }
+    }
+    var p = 10
+    if flg & 4 != 0 {
+        if head.len < 12 { return nothing() }
+        p = 12 + (head[10] as int | head[11] as int << 8)
+    }
+    var end = -1
+    for i in p..head.len {
+        if end < 0 && head[i] as int == 0 { end = i }
+    }
+    if end < 0 { return nothing() }
+    Stored { found: true, named: true, name: head[p..end], mtime: mtime }
+}
