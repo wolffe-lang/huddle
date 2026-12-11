@@ -540,7 +540,8 @@ def put(directory, name, data, mtime=T0, mode=0o644):
 
 def tree(directory, keep_gz=False, skip=(), atime=(), owners=False):
     """Everything under directory that a comparison looks at; with keep_gz,
-    the bytes of each file ending in .gz instead of its size and digest. The
+    the bytes of each file ending in .gz or starting with a gzip member's
+    magic number instead of its size and digest. The
     paths in skip (links the harness made to a side's program) are left out;
     those in atime add their access times, and owners adds every entry's
     owner and group."""
@@ -566,7 +567,8 @@ def tree(directory, keep_gz=False, skip=(), atime=(), owners=False):
                 except OSError as error:
                     entry['unreadable'] = error.strerror
                 else:
-                    if keep_gz and name.endswith('.gz'):
+                    if keep_gz and (name.endswith('.gz') or data[:2] == b'\x1f\x8b'):
+                        # A member under any name (-S) is compared by rule.
                         entry['bytes'] = data
                     else:
                         entry['size'] = st.st_size
