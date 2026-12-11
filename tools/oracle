@@ -48,6 +48,7 @@ import os
 import pathlib
 import pty
 import random
+import re
 import select
 import shutil
 import signal
@@ -1497,9 +1498,52 @@ def plain(tree_value):
                    if isinstance(entry, dict) else entry) for name, entry in tree_value.items()}
 
 
+RATIO_LINE = re.compile(rb'^([^\t\n]*:\t)?( *-?[0-9]+\.[0-9]%| *-Inf%)(.*)$')
+
+
+def ratio_text(u, c):
+    """GNU gzip's percentage: 100 x (u - c) / u as a double, %5.1f, or -Inf
+    for nothing made."""
+    return (' -Inf%' if u == 0 else '%5.1f%%' % (100.0 * (u - c) / u)).encode()
+
+
+def by_ratio(result):
+    """A compressing -v run's standard error with each percentage replaced by
+    a mark, and why a percentage is not the one its own member gives (the
+    deflate bytes against the input's length, member by member: standard
+    output's, then each .gz file's), or None."""
+    made = []
+    for data in [result['stdout']] + [e['bytes'] for _, e in sorted(result['tree'].items()) if 'bytes' in e]:
+        for _, deflate, trailer in members(data) or []:
+            made.append((struct.unpack('<I', trailer[4:])[0], len(deflate)))
+    lines, problem, k = [], None, 0
+    for line in result['stderr'].split(b'\n'):
+        m = RATIO_LINE.match(line)
+        if m is None:
+            lines.append(line)
+            continue
+        if k >= len(made):
+            problem = problem or 'a percentage with no member'
+        elif m.group(2) != ratio_text(*made[k]):
+            problem = problem or 'member %d: %s, its sizes give %s' % (k, m.group(2).decode(),
+                                                                         ratio_text(*made[k]).decode())
+        k += 1
+        lines.append((m.group(1) or b'') + b'<ratio>' + m.group(3))
+    return b'\n'.join(lines), problem
+
+
 def differences(case, want, got, sizes):
     found = []
     for field in ('status', 'stderr'):
+        if field == 'stderr' and getattr(case, 'ratio', False):
+            # Compressing with -v: each side's percentage is its own member's.
+            masked_want, problem_want = by_ratio(want)
+            masked_got, problem_got = by_ratio(got)
+            if masked_want != masked_got or problem_got:
+                found.append('stderr' + (' (%s)' % problem_got if problem_got else ''))
+            if problem_want:
+                found.append('stderr (gnu: %s)' % problem_want)
+            continue
         if want[field] != got[field]:
             found.append(field)
     if case.own_text:
