@@ -66,8 +66,12 @@ fn show(prog: str, rep: gz.Report, quiet: bool) {
 fn decompress_stdin(prog: str, o: cli.Options) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
-        eprint("{prog}: compressed data not read from a terminal. Use -f to force decompression.")
-        eprint("For help, type: {prog} -h")
+        if !o.quiet {
+            eprint(
+                "{prog}: compressed data not read from a terminal. Use -f to force decompression.",
+            )
+            eprint("For help, type: {prog} -h")
+        }
         return 1
     }
     var input = flate.input_file(fs.stdin(), 65536)
@@ -168,12 +172,130 @@ fn sync_file(o: cli.Options, mut f: fs.File) -> bool {
     ok
 }
 
-fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
+// Whether anything is at path, a dangling link included.
+fn present(path: str) -> bool {
+    let _ = fs.lstat(path) else |_| { return false }
+    true
+}
+
+// A file GNU gzip leaves alone, with a warning that -q silences (the
+// status stays 2).
+fn ignored(prog: str, o: cli.Options, text: str) -> int {
+    if !o.quiet { eprint("{prog}: {text}") }
+    2
+}
+
+const GO_ON: int = -1
+
+const WALK: int = -2
+
+// What may be compressed or decompressed in place, checked in GNU gzip
+// 1.15's order once the input is open: a directory (walked under -r), then,
+// when an output file is to be made, anything but a regular file, the
+// set-user-ID and set-group-ID bits, the sticky bit and other hard links
+// (-f lets the last two through). GO_ON, WALK, or the status.
+fn admit(prog: str, o: cli.Options, path: str, info: fs.Info, to_file: bool) -> int {
+    if info.kind == 1 {
+        if o.recursive { return WALK }
+        return ignored(prog, o, "{shown(path)} is a directory -- ignored")
+    }
+    if !to_file { return GO_ON }
+    if info.kind != 0 {
+        return ignored(prog, o, "{shown(path)} is not a directory or a regular file - ignored")
+    }
+    if info.mode & 2048 != 0 {
+        return ignored(prog, o, "{shown(path)} is set-user-ID on execution - ignored")
+    }
+    if info.mode & 1024 != 0 {
+        return ignored(prog, o, "{shown(path)} is set-group-ID on execution - ignored")
+    }
+    if info.mode & 512 != 0 && !o.force {
+        return ignored(prog, o, "{shown(path)} has the sticky bit set - file ignored")
+    }
+    if info.nlink > 1 && !o.force {
+        let others = info.nlink - 1
+        let plural = if others == 1 then "" else "s"
+        return ignored(prog, o, "{shown(path)} has {others} other link{plural} -- file ignored")
+    }
+    GO_ON
+}
+
+// The input, opened as GNU gzip opens it: without waiting for a fifo's
+// writer, and refusing a final symbolic link (the host's own error) unless
+// the output is standard output or -f is given.
+fn open_input(o: cli.Options, path: str, follow: bool) -> fs.File ! {refused} {
+    var how = 5
+    if !follow { how = 5 + fs.NOFOLLOW }
+    var f = fs.open_mode(path, how) else |_| { return refused }
+    fs.set_nonblock(mut f, false) else |_| {}
+    f
+}
+
+// An output already there: replaced under -f; asked about when standard
+// input is a terminal; otherwise kept, a warning even under -q. GO_ON or
+// the status.
+fn existing(prog: str, o: cli.Options, out: str) -> int {
+    if !present(out) { return GO_ON }
+    if !o.force {
+        let terminal = io.is_terminal(fs.stdin()) else false
+        if !terminal { return exists_warning(prog, out) }
+        var e = fs.stderr()
+        let ask = "{prog}: {shown(out)} already exists; do you wish to overwrite (y or n)? "
+        fs.write(mut e, ask) else |_| {}
+        let line = io.input_line() else ""
+        let b = line.bytes()
+        if b.len == 0 || b[0] as int != 121 && b[0] as int != 89 {
+            fs.write(mut e, "\tnot overwritten\n") else |_| {}
+            return 2
+        }
+    }
+    fs.remove(out) else |_| { return open_error(prog, out) }
+    GO_ON
+}
+
+// -r: every entry of a directory, in the order the host keeps them, each
+// as an operand of its own.
+fn walk(prog: str, o: cli.Options, dir: str, compress: bool, mut read_one: bool) -> int {
+    let list = fs.entries(dir) else |_| { return open_error(prog, dir) }
+    let b = dir.bytes()
+    let joint = if b.len > 0 && b[b.len - 1] as int == 47 then "" else "/"
+    var status = 0
+    for e in list {
+        var text = true
+        let name = str_from_utf8(e.name) else |_| {
+            text = false
+            ""
+        }
+        if !text { continue }
+        let child = "{dir}{joint}{name}"
+        var s = 0
+        if compress {
+            s = compress_file(prog, o, child, mut read_one)
+        } else {
+            s = decompress_file(prog, o, child, mut read_one)
+        }
+        status = combine(status, s)
+    }
+    status
+}
+
+fn decompress_file(prog: str, o: cli.Options, given: str, mut read_one: bool) -> int {
     var path = given
-    if !fs.exists(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
-    let info = fs.stat(path) else |_| { return open_error(prog, path) }
-    if o.stdout || o.test {
-        var f = fs.open(path) else |_| { return open_error(prog, path) }
+    if !present(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
+    let to_file = !o.stdout && !o.test
+    var f = open_input(o, path, !to_file || o.force) else |_| { return open_error(prog, path) }
+    let info = fs.fstat_record(mut f) else |_| {
+        let failed = open_error(prog, path)
+        fs.close(take f) else |_| {}
+        return failed
+    }
+    let verdict = admit(prog, o, path, info, to_file)
+    if verdict != GO_ON {
+        fs.close(take f) else |_| {}
+        if verdict == WALK { return walk(prog, o, path, false, mut read_one) }
+        return verdict
+    }
+    if !to_file {
         var input = flate.input_file(f, 65536)
         let rep = gz.decode(mut input, fs.stdout(), !o.test, path, o.verbose)
         fs.close(take f) else |_| {}
@@ -183,8 +305,9 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
     }
     var out = plain_name(path, o)
     if out == "" {
-        // A warning that -q silences entirely, its status included.
-        if o.quiet { return 0 }
+        fs.close(take f) else |_| {}
+        // A warning that -q (or -r) silences entirely, its status included.
+        if o.quiet || o.recursive { return 0 }
         eprint("{prog}: {shown(path)}: unknown suffix -- ignored")
         return 2
     }
@@ -205,11 +328,11 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
         }
         if st.found && want_time && st.mtime != 0 { restore = st.mtime }
     }
-    if fs.exists(out) {
-        if !o.force { return exists_warning(prog, out) }
-        fs.remove(out) else |_| { return open_error(prog, out) }
+    let there = existing(prog, o, out)
+    if there != GO_ON {
+        fs.close(take f) else |_| {}
+        return there
     }
-    var f = fs.open(path) else |_| { return open_error(prog, path) }
     var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
         let failed = create_error(prog, out)
         fs.close(take f) else |_| {}
@@ -225,7 +348,8 @@ fn decompress_file(prog: str, o: cli.Options, given: str) -> int {
         fs.remove(out) else |_| {}
         return 1
     }
-    fs.set_mode(out, info.mode & 4095) else |_| {}
+    // The permission bits only: the sticky bit does not follow (GNU gzip).
+    fs.set_mode(out, info.mode & 511) else |_| {}
     var stamp = fs.time(info.mtime_s, info.mtime_ns)
     if restore >= 0 { stamp = fs.time(restore, 0) }
     fs.set_times(out, fs.time(info.atime_s, info.atime_ns), stamp) else |_| {}
@@ -298,8 +422,12 @@ fn suffix_of(path: str, o: cli.Options) -> str {
 fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdout()) else false)
     if terminal && !o.force {
-        eprint("{prog}: compressed data not written to a terminal. Use -f to force compression.")
-        eprint("For help, type: {prog} -h")
+        if !o.quiet {
+            eprint(
+                "{prog}: compressed data not written to a terminal. Use -f to force compression.",
+            )
+            eprint("For help, type: {prog} -h")
+        }
         return 1
     }
     var input = flate.input_file(fs.stdin(), 65536)
@@ -316,11 +444,23 @@ fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
 }
 
 fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> int {
-    let info = fs.stat(path) else |_| { return open_error(prog, path) }
+    var f = open_input(o, path, o.stdout || o.force) else |_| { return open_error(prog, path) }
+    let info = fs.fstat_record(mut f) else |_| {
+        let failed = open_error(prog, path)
+        fs.close(take f) else |_| {}
+        return failed
+    }
+    let verdict = admit(prog, o, path, info, !o.stdout)
+    if verdict != GO_ON {
+        fs.close(take f) else |_| {}
+        if verdict == WALK { return walk(prog, o, path, true, mut read_one) }
+        return verdict
+    }
     if !o.stdout && !o.force {
         let suffix = suffix_of(path, o)
         if suffix != "" {
-            if !o.quiet {
+            fs.close(take f) else |_| {}
+            if !o.quiet && !o.recursive {
                 eprint("{prog}: {shown(path)} already has {shown(suffix)} suffix -- unchanged")
             }
             return 0
@@ -343,9 +483,6 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> in
     }
     let origin = gz.Origin { named: cli.keeps_name(o, true), name: base_name(path), mtime: mtime }
     if o.stdout {
-        // Opened without waiting for a writer (a fifo), then read as usual.
-        var f = fs.open_mode(path, 5) else |_| { return open_error(prog, path) }
-        fs.set_nonblock(mut f, false) else |_| {}
         read_one = true
         var input = flate.input_file(f, 65536)
         var out = flate.bits_file(fs.stdout())
@@ -360,11 +497,11 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> in
     }
     let suffix = str_from_utf8(o.suffix) else ".gz"
     let out = "{path}{suffix}"
-    if fs.exists(out) {
-        if !o.force { return exists_warning(prog, out) }
-        fs.remove(out) else |_| { return open_error(prog, out) }
+    let there = existing(prog, o, out)
+    if there != GO_ON {
+        fs.close(take f) else |_| {}
+        return there
     }
-    var f = fs.open(path) else |_| { return open_error(prog, path) }
     read_one = true
     var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
         let failed = create_error(prog, out)
@@ -386,7 +523,8 @@ fn compress_file(prog: str, o: cli.Options, path: str, mut read_one: bool) -> in
         fs.remove(out) else |_| {}
         return 1
     }
-    fs.set_mode(out, info.mode & 4095) else |_| {}
+    // The permission bits only: the sticky bit does not follow (GNU gzip).
+    fs.set_mode(out, info.mode & 511) else |_| {}
     fs.set_times(
         out,
         fs.time(info.atime_s, info.atime_ns),
@@ -482,8 +620,10 @@ fn main() {
             } else {
                 s = compress_file(prog, o, f, mut read_one)
             }
+        } else if f == "-" {
+            s = decompress_stdin(prog, o)
         } else {
-            s = if f == "-" then decompress_stdin(prog, o) else decompress_file(prog, o, f)
+            s = decompress_file(prog, o, f, mut read_one)
         }
         status = combine(status, s)
     }
