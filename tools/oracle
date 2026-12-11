@@ -1570,9 +1570,6 @@ def main():
     if args.work:
         global WORK
         WORK = args.work
-    if args.root and os.geteuid() != 0:
-        print('FAIL oracle: the root-owner rows run as root only')
-        return 1
     if not (GNU_BIN / 'gzip').is_file():
         print('FAIL oracle: GNU gzip is not staged; run tools/fetch-oracle')
         return 1
@@ -1592,6 +1589,9 @@ def main():
         return 0
     if not args.bin.is_file():
         print('FAIL oracle: huddle is not built: %s' % args.bin)
+        return 1
+    if args.root and os.geteuid() != 0:
+        print('FAIL oracle: the root-owner rows run as root only')
         return 1
     cases = [c for c in cases if (args.only is None or c.name == args.only) and
              (args.prefix is None or c.name.startswith(args.prefix))]
