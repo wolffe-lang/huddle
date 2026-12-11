@@ -55,8 +55,18 @@ question before an output is replaced on a terminal, and one exit status
 for all the operands. Names in messages are quoted as GNU gzip quotes them,
 and the host's own words describe what it refused.
 
-Listings (`-l`) and `-v`'s report are not there yet: `-l` is refused by
-name, with status 1, and `-v` prints no report.
+What follows a member is read as GNU gzip reads it: more members, zero
+bytes (silent, or a warning under `-v`), anything else (the "trailing
+garbage" warning), and under `-f` copied through unchanged when writing to
+standard output or testing, as an input that is not gzip at all is. A
+damaged member is reported in GNU gzip's words, its partial output removed
+in place and its input kept; on standard output a member cut short writes
+what GNU gzip writes before it stops, and an unexpected end, a format
+violation, or a failed check while writing ends the run there, as GNU
+gzip's does. `-l` lists every operand (`-lv` with the method, CRC and time,
+`-lq` without the header), decoding each whole, with the totals row and GNU
+gzip's percentages, and goes into directories under `-r`; `-v` reports each
+file's percentage when compressing and decompressing, and `-t -v` says OK.
 
 ## What matching GNU gzip means here
 
