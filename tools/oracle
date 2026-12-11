@@ -73,7 +73,8 @@ class Case:
              compared only for being empty or not;
     tty      'in', 'out' or 'both': standard input, standard output or both
              are a terminal (a pty); typed is written to it at once, and
-             answer once the program has written to standard error (a prompt);
+             answer once the program has written to standard error (a prompt),
+             or each of a list of answers after each new prompt;
     atime    names whose access times are compared too;
     owners   the tree holds each file's owner and group ids;
     expect   huddle's own result for a row GNU gzip cannot decide (a refusal
@@ -827,9 +828,173 @@ def suffix_cases():
     return out
 
 
+def kind_cases():
+    """kind-*: inputs that are not plain files. In place, a symbolic link is
+    refused as the host refuses to open it unfollowed (-c and -f follow
+    it), a file with other hard links is left (-f overrides), and so are a
+    directory (unless -r walks it, in the host's own order), a fifo or a
+    device, and a file with set-user-ID, set-group-ID or the sticky bit.
+    Each check's order against the others, and -q's, as GNU gzip 1.15 has it."""
+    text = OPT_TEXT
+    member = gnu_member(text, 6, 'a')
+    out = []
+
+    def row(name, argv, setup, program='gzip', **kw):
+        kw.setdefault('compressed', program == 'gzip' and '-d' not in argv)
+        out.append(Case('kind-' + name, [program] + argv, setup, **kw))
+
+    a = file('a', text)
+    agz = file('a.gz', member)
+    row('symlink', ['lnk'], make(a, link('a', 'lnk')))
+    row('symlink-c', ['-c', 'lnk'], make(a, link('a', 'lnk')))
+    row('symlink-f', ['-f', 'lnk'], make(a, link('a', 'lnk')))
+    row('symlink-k', ['-k', 'lnk'], make(a, link('a', 'lnk')))
+    row('symlink-q', ['-q', 'lnk'], make(a, link('a', 'lnk')))
+    row('symlink-d', ['lnk.gz'], make(agz, link('a.gz', 'lnk.gz')), program='gunzip')
+    row('symlink-dc', ['-c', 'lnk.gz'], make(agz, link('a.gz', 'lnk.gz')), program='gunzip')
+    row('symlink-df', ['-f', 'lnk.gz'], make(agz, link('a.gz', 'lnk.gz')), program='gunzip')
+    row('symlink-dt', ['-t', 'lnk.gz'], make(agz, link('a.gz', 'lnk.gz')), program='gunzip')
+    row('symlink-dangling', ['dang'], make(link('nowhere', 'dang')))
+    row('symlink-dangling-c', ['-c', 'dang'], make(link('nowhere', 'dang')))
+    row('symlink-dangling-f', ['-f', 'dang'], make(link('nowhere', 'dang')))
+    row('symlink-to-dir', ['ldir'], make(file('real/a', text), link('real', 'ldir')))
+    row('symlink-in-path', ['ldir/a'], make(file('real/a', text), link('real', 'ldir')))
+    row('symlink-then-file', ['lnk', 'b'], make(a, link('a', 'lnk'), file('b', text)))
+    row('hardlink', ['h'], make(a, hard('a', 'h')))
+    row('hardlink-two', ['h'], make(a, hard('a', 'h'), hard('a', 'h2')))
+    row('hardlink-c', ['-c', 'h'], make(a, hard('a', 'h')))
+    row('hardlink-f', ['-f', 'h'], make(a, hard('a', 'h')))
+    row('hardlink-k', ['-k', 'h'], make(a, hard('a', 'h')))
+    row('hardlink-q', ['-q', 'h'], make(a, hard('a', 'h')))
+    row('hardlink-d', ['h.gz'], make(agz, hard('a.gz', 'h.gz')), program='gunzip')
+    row('hardlink-df', ['-f', 'h.gz'], make(agz, hard('a.gz', 'h.gz')), program='gunzip')
+    row('hardlink-dc', ['-c', 'h.gz'], make(agz, hard('a.gz', 'h.gz')), program='gunzip')
+    row('hardlink-suffix', ['h.gz'], make(file('a.gz', text), hard('a.gz', 'h.gz')))
+    row('dir', ['dd'], make(file('dd/a', text)))
+    row('dir-c', ['-c', 'dd'], make(file('dd/a', text)))
+    row('dir-q', ['-q', 'dd'], make(file('dd/a', text)))
+    row('dir-f', ['-f', 'dd'], make(file('dd/a', text)))
+    row('dir-d', ['dd'], make(file('dd/a.gz', member)), program='gunzip')
+    row('dir-suffix', ['dd.gz'], make(folder('dd.gz')))
+    row('dir-then-file', ['dd', 'b'], make(file('dd/a', text), file('b', text)))
+    tree_setup = make(file('dd/a', text), file('dd/sub/c', text), file('dd/sub/already.gz', member),
+                      link('a', 'dd/lnk'), file('dd/b', text))
+    row('r', ['-r', 'dd'], tree_setup)
+    row('r-d', ['-r', 'dd'], make(file('dd/a.gz', member), file('dd/sub/c.gz', member), file('dd/sub/plain', text),
+                                  file('dd/b.gz', member)), program='gunzip')
+    row('r-c', ['-rc', 'dd'], make(file('dd/a', text)))
+    row('r-k', ['-rk', 'dd'], make(file('dd/a', text), file('dd/b', text)))
+    row('r-empty', ['-r', 'dd'], make(folder('dd')))
+    row('r-file', ['-r', 'a'], make(a))
+    row('r-stdin', ['-r'], None, stdin=text)
+    row('r-symlink-dir', ['-r', 'ldir'], make(file('real/a', text), link('real', 'ldir')))
+    row('r-q', ['-rq', 'dd'], tree_setup)
+    row('r-S', ['-r', '-S', '.zz', 'dd'], make(file('dd/a', text), file('dd/b.zz', text)))
+    row('fifo', ['p'], make(fifo('p')), timeout=10)
+    row('fifo-q', ['-q', 'p'], make(fifo('p')), timeout=10)
+    row('fifo-f', ['-f', 'p'], make(fifo('p')), timeout=10)
+    row('fifo-d', ['p.gz'], make(fifo('p.gz')), program='gunzip', timeout=10)
+    row('fifo-dc', ['-c', 'p.gz'], make(fifo('p.gz')), program='gunzip', timeout=10)
+    row('device', ['/dev/null'], None)
+    row('device-d', ['-d', '/dev/null'], None)
+    row('device-dc', ['-dc', '/dev/null'], None)
+    for name, mode in (('setuid', 0o4755), ('setgid', 0o2755), ('sticky', 0o1644), ('setuid-setgid', 0o6755)):
+        row(name, ['f'], make(file('f', text, mode=mode)))
+        row(name + '-f', ['-f', 'f'], make(file('f', text, mode=mode)))
+        row(name + '-c', ['-c', 'f'], make(file('f', text, mode=mode)))
+        row(name + '-q', ['-q', 'f'], make(file('f', text, mode=mode)))
+        row(name + '-d', ['f.gz'], make(file('f.gz', member, mode=mode)), program='gunzip')
+    row('setuid-hardlink', ['f'], make(file('f', text, mode=0o4755), hard('f', 'h')))
+    row('r-operand-suffix', ['-r', 'x.gz'], make(file('x.gz', text)))
+    row('r-operand-unknown', ['-r', 'x.foo'], make(file('x.foo', member)), program='gunzip')
+    row('r-trailing-slash', ['-r', 'dd/'], make(file('dd/a', text)))
+    row('r-dot', ['-r', '.'], make(file('a', text), file('sub/b', text)))
+    row('unreadable', ['m'], make(file('m', text, mode=0o000)))
+    row('unreadable-c', ['-c', 'm'], make(file('m', text, mode=0o000)))
+    row('unreadable-d', ['m.gz'], make(file('m.gz', member, mode=0o000)), program='gunzip')
+    row('unreadable-suffix', ['m.gz'], make(file('m.gz', text, mode=0o000)))
+    row('missing-suffix', ['nofile.gz'], None)
+    return out
+
+
+def tty_cases():
+    """tty-*: terminals. Compressed data is not written to a terminal, nor
+    read from one, unless -f says so (only for standard input as the
+    operand); an existing output on a terminal asks before it is replaced."""
+    text = OPT_TEXT
+    member = gnu_member(text, 6, 'a')
+    out = []
+
+    def row(name, argv, setup, tty, program='gzip', **kw):
+        out.append(Case('tty-' + name, [program] + argv, setup, tty=tty, timeout=20, **kw))
+
+    a = make(file('a', text))
+    row('out-stdin', [], a, 'out', stdin=text)
+    row('out-stdin-f', ['-f'], a, 'out', stdin=b'xyz')
+    row('out-stdin-q', ['-q'], a, 'out', stdin=text)
+    row('out-dash', ['-'], a, 'out', stdin=text)
+    row('out-c-file', ['-c', 'a'], a, 'out')
+    row('out-in-place', ['a'], a, 'out')
+    row('out-d', ['-d'], a, 'out', stdin=member)
+    row('out-zcat', [], a, 'out', program='zcat', stdin=member)
+    row('out-zcat-file', ['x.gz'], make(file('x.gz', member)), 'out', program='zcat')
+    row('in-d', ['-d'], a, 'in')
+    row('in-zcat', [], a, 'in', program='zcat')
+    row('in-gunzip', [], a, 'in', program='gunzip')
+    row('in-t', ['-t'], a, 'in')
+    row('in-compress-c', ['-c'], a, 'in', typed=b'\x04')
+    row('in-compress', [], a, 'in', typed=b'\x04')
+    row('in-file', ['a'], a, 'in')
+    row('both', [], a, 'both', typed=b'\x04')
+    exists = make(file('a', text), file('a.gz', b'old'))
+    dexists = make(file('a.gz', member), file('a', b'old'))
+    for answer, tag in ((b'y\n', 'y'), (b'n\n', 'n'), (b'Y\n', 'Y'), (b'yes\n', 'yes'), (b'\n', 'empty'),
+                        (b'x\n', 'x'), (b'\x04', 'eof'), (b' y\n', 'space-y'), (b'nope\n', 'nope')):
+        row('ask-' + tag, ['a'], exists, 'in', answer=answer, compressed=True)
+    row('ask-d-y', ['a.gz'], dexists, 'in', program='gunzip', answer=b'y\n')
+    row('ask-d-n', ['a.gz'], dexists, 'in', program='gunzip', answer=b'n\n')
+    row('ask-f', ['-f', 'a'], exists, 'in', compressed=True)
+    row('ask-q', ['-q', 'a'], exists, 'in', answer=b'n\n', compressed=True)
+    row('ask-two', ['a', 'b'], make(file('a', text), file('a.gz', b'old'), file('b', text), file('b.gz', b'old')),
+        'in', answer=[b'y\n', b'n\n'], compressed=True)
+    row('ask-out-only', ['a'], exists, 'out', compressed=True)
+    row('ask-quote', ['a b'], make(file('a b', text), file('a b.gz', b'old')), 'in', answer=b'n\n',
+        compressed=True)
+    return out
+
+
+def status_cases():
+    """status-*: one status for a run of many operands: 1 if any was an
+    error, else 2 if any was a warning, else 0; -q silences warnings (some
+    keep their status, the unknown suffix does not) and never errors."""
+    text = OPT_TEXT
+    member = gnu_member(text, 6, 'a')
+    out = []
+
+    def row(name, argv, setup, program='gzip', **kw):
+        kw.setdefault('compressed', program == 'gzip' and '-d' not in argv)
+        out.append(Case('status-' + name, [program] + argv, setup, **kw))
+
+    files = make(file('a', text), file('b', text), file('x.gz', text), file('dd/f', text),
+                 file('y.foo', member), file('z.gz', member), file('a.gz.old', b''), file('t', text, mtime_ns=0))
+    for name, argv in (('ok-ok', ['a', 'b']), ('ok-missing', ['a', 'nofile']), ('missing-ok', ['nofile', 'a']),
+                       ('ok-dir', ['a', 'dd']), ('dir-ok', ['dd', 'a']), ('missing-dir', ['nofile', 'dd']),
+                       ('dir-missing', ['dd', 'nofile']), ('already-ok', ['x.gz', 'a']), ('already-dir', ['x.gz', 'dd']),
+                       ('time-ok', ['t', 'a']), ('time-missing', ['t', 'nofile']), ('q-dir-missing', ['-q', 'dd', 'nofile']),
+                       ('q-dir', ['-q', 'dd']), ('q-time', ['-q', 't']), ('q-already', ['-q', 'x.gz']),
+                       ('c-ok-missing-ok', ['-c', 'a', 'nofile', 'b']), ('c-dir-ok', ['-c', 'dd', 'a'])):
+        row(name, argv, files)
+    for name, argv in (('d-unknown-ok', ['y.foo', 'z.gz']), ('d-unknown-missing', ['y.foo', 'nofile']),
+                       ('d-q-unknown', ['-q', 'y.foo']), ('d-q-unknown-dir', ['-q', 'y.foo', 'dd']),
+                       ('d-bad-ok', ['x.gz', 'z.gz']), ('d-q-bad', ['-q', 'x.gz'])):
+        row(name, argv, files, program='gunzip')
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
-            name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases())
+            name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
+            tty_cases() + status_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
@@ -948,7 +1113,11 @@ def on_terminal(case, work, env):
     readers = {master: bytearray(), child.stderr.fileno(): bytearray()}
     if not tty_out:
         readers[child.stdout.fileno()] = bytearray()
-    answered = case.answer is None
+    # One answer per prompt: each is written once standard error has grown
+    # since the last one was.
+    answers = list(case.answer) if isinstance(case.answer, (list, tuple)) else (
+        [] if case.answer is None else [case.answer])
+    seen = 0
     deadline = time.monotonic() + case.timeout
     open_fds = set(readers)
     while open_fds:
@@ -969,9 +1138,9 @@ def on_terminal(case, work, env):
                 readers[fd] += chunk
             else:
                 open_fds.discard(fd)
-        if not answered and readers[child.stderr.fileno()]:
-            os.write(master, case.answer)
-            answered = True
+        if answers and len(readers[child.stderr.fileno()]) > seen:
+            seen = len(readers[child.stderr.fileno()])
+            os.write(master, answers.pop(0))
         if exited and not ready:
             # The program is gone and nothing more came: the terminal holds no more.
             open_fds.discard(master)
