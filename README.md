@@ -125,7 +125,12 @@ the name as typed compare equal; `tools/oracle --self-test` (the gate's
 `harness-self-test` leaf) runs GNU gzip against itself under a second set
 of names, and against a gzip skewed on purpose so that each of the harness's
 checks (variables, terminals, access times, links, stated results) is seen
-to catch a difference. `tools/probe` records GNU
+to catch a difference. A case may also interrupt the program once an
+output file has grown, by writing the interrupt character into the terminal
+it runs on or by sending one signal to the program's own process, or close
+its output pipe after a few bytes; the self-test holds both GNU gzip runs to
+the same end and sees a gzip that ignores those signals differ.
+`tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
 CI builds that image with no network: every package it installs is a file of
