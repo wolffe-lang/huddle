@@ -618,8 +618,9 @@ def by_rule(want, got, sized, sizes):
 
 def plain(tree_value):
     """A tree with compressed bytes shown by length."""
-    return {name: {k: ('%d bytes' % len(v) if k == 'bytes' else v) for k, v in entry.items()}
-            for name, entry in tree_value.items()}
+    # A stated result's tree is two lists of names, shown as they are.
+    return {name: ({k: ('%d bytes' % len(v) if k == 'bytes' else v) for k, v in entry.items()}
+                   if isinstance(entry, dict) else entry) for name, entry in tree_value.items()}
 
 
 def differences(case, want, got, sizes):
