@@ -280,10 +280,12 @@ def put(directory, name, data, mtime=T0, mode=0o644):
     return path
 
 
-def tree(directory, keep_gz=False, skip=()):
+def tree(directory, keep_gz=False, skip=(), atime=(), owners=False):
     """Everything under directory that a comparison looks at; with keep_gz,
     the bytes of each file ending in .gz instead of its size and digest. The
-    paths in skip (links the harness made to a side's program) are left out."""
+    paths in skip (links the harness made to a side's program) are left out;
+    those in atime add their access times, and owners adds every entry's
+    owner and group."""
     out = {}
     for root, dirs, files in os.walk(directory):
         dirs.sort()
@@ -296,6 +298,10 @@ def tree(directory, keep_gz=False, skip=()):
             # A directory's time is when the run touched it, never compared.
             if not stat.S_ISDIR(st.st_mode):
                 entry['mtime_ns'] = st.st_mtime_ns
+            if str(path.relative_to(directory)) in atime:
+                entry['atime_ns'] = st.st_atime_ns
+            if owners:
+                entry['uid'], entry['gid'] = st.st_uid, st.st_gid
             if stat.S_ISREG(st.st_mode):
                 try:
                     data = path.read_bytes()
@@ -357,7 +363,7 @@ def run(case, side, bindir):
     except OSError as error:
         status, out, err = 'cannot run: %s' % error.strerror, b'', b''
     return {'status': status, 'stdout': out, 'stderr': err,
-            'tree': tree(work, case.compressed, {path for path, _ in case.links})}
+            'tree': tree(work, case.compressed, {path for path, _ in case.links}, case.atime, case.owners)}
 
 
 def on_terminal(case, work, env):
