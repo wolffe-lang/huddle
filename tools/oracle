@@ -1118,13 +1118,477 @@ def root_cases():
     row('group-only', ['a'], make(file('a', text), owned('a', 0, 5678)), compressed=True)
     row('stored-name', ['-N', 'x.gz'], make(file('x.gz', crafted(text, b'evil.txt', 1500000000)),
                                              owned('x.gz', 1234, 5678)), program='gunzip')
+
+
+# Members, damage, listings, -v and -t (rows mem-*, bad-*, list-*, verbose-*,
+# test-*). The members are made here: by GNU gzip from standard input (-n),
+# or crafted from RFC 1952's header fields around a raw deflate stream that
+# Python's zlib makes or that is written bit by bit from RFC 1951.
+
+SMALL = b'hello\n' * 100
+TEXT = b''.join(b'line %d of the corpus, with some words repeated words\n' % i for i in range(2000))
+
+
+def raw_deflate(data, level=9):
+    pack = zlib.compressobj(level, zlib.DEFLATED, -15)
+    return pack.compress(data) + pack.flush()
+
+
+def header(flags=0, mtime=0, xfl=0, os_=3, name=None, comment=None, extra=None, hcrc=None, cm=8):
+    """An RFC 1952 member header; hcrc overrides the computed header CRC."""
+    h = bytes([0x1f, 0x8b, cm, flags]) + struct.pack('<I', mtime) + bytes([xfl, os_])
+    if flags & 4:
+        h += struct.pack('<H', len(extra)) + extra
+    if flags & 8:
+        h += name + b'\0'
+    if flags & 16:
+        h += comment + b'\0'
+    if flags & 2:
+        h += struct.pack('<H', (zlib.crc32(h) & 0xffff) if hcrc is None else hcrc)
+    return h
+
+
+def framed(data, deflate=None, **fields):
+    """A member of data with the header fields given, its deflate stream
+    zlib's unless given, and the right trailer."""
+    stream = raw_deflate(data) if deflate is None else deflate
+    return header(**fields) + stream + struct.pack('<II', zlib.crc32(data), len(data) & 0xffffffff)
+
+
+class Bits:
+    """Bits written least significant first (RFC 1951 3.1.1); huff writes a
+    Huffman code most significant bit first."""
+
+    def __init__(self):
+        self.value = self.count = 0
+        self.out = bytearray()
+
+    def put(self, value, width):
+        self.value |= value << self.count
+        self.count += width
+        while self.count >= 8:
+            self.out.append(self.value & 255)
+            self.value >>= 8
+            self.count -= 8
+
+    def huff(self, code, width):
+        self.put(int(format(code, '0%db' % width)[::-1], 2), width)
+
+    def fixed(self, symbol):
+        """A literal/length symbol in the fixed code (RFC 1951 3.2.6)."""
+        if symbol < 144:
+            self.huff(0x30 + symbol, 8)
+        elif symbol < 256:
+            self.huff(0x190 + symbol - 144, 9)
+        elif symbol < 280:
+            self.huff(symbol - 256, 7)
+        else:
+            self.huff(0xc0 + symbol - 280, 8)
+
+    def align(self):
+        if self.count:
+            self.put(0, 8 - self.count)
+
+    def done(self):
+        if self.count:
+            self.out.append(self.value & 255)
+        return bytes(self.out)
+
+
+def stream(*writes):
+    bits = Bits()
+    for write in writes:
+        write(bits)
+    return bits.done()
+
+
+def sized_deflate(u, target):
+    """A valid deflate stream that makes u bytes of 'a' and is at least about
+    target bytes long: a fixed block of one literal and matches, then empty
+    fixed blocks."""
+    bits = Bits()
+    bits.put(0, 1)
+    bits.put(1, 2)
+    made = 0
+    if u:
+        bits.fixed(97)
+        made = 1
+    while u - made >= 258:
+        bits.fixed(285)
+        bits.huff(0, 5)
+        made += 258
+    if made:
+        while u - made >= 13:
+            bits.fixed(264)
+            bits.huff(0, 5)
+            made += 10
+        rest = u - made
+        for n in {11: [8, 3], 12: [9, 3]}.get(rest, [rest] if rest >= 3 else []):
+            bits.fixed(254 + n)
+            bits.huff(0, 5)
+            made += n
+    while made < u:
+        bits.fixed(97)
+        made += 1
+    bits.fixed(256)
+    while (bits.out.__len__() * 8 + bits.count + 7) // 8 < target - 2:
+        bits.put(0, 1)
+        bits.put(1, 2)
+        bits.fixed(256)
+    bits.put(1, 1)
+    bits.put(1, 2)
+    bits.fixed(256)
+    return bits.done()
+
+
+def gnu_n(data, level=6):
+    """GNU gzip's member of data from standard input (no name, no time)."""
+    return gnu_member(data, level)
+
+
+def modes(stem, data, which, name='x.gz'):
+    """The cases reading one input every way in which, all on a file named
+    name except the standard input ones."""
+    table = {'dc': ['gzip', '-dc', name], 'dcv': ['gzip', '-dcv', name], 'dcq': ['gzip', '-dcq', name],
+             't': ['gzip', '-t', name], 'tv': ['gzip', '-tv', name], 'l': ['gzip', '-l', name],
+             'lv': ['gzip', '-lv', name], 'lq': ['gzip', '-lq', name], 'stdin': ['gzip', '-d'],
+             'stdin-v': ['gzip', '-dv'], 'dcf': ['gzip', '-dcf', name], 'dcfv': ['gzip', '-dcfv', name],
+             'zcat': ['zcat', name], 'inplace': ['gunzip', name], 'inplace-v': ['gunzip', '-v', name]}
+    setup = fixture(name, data)
+    return [Case('%s-%s' % (stem, mode), table[mode], None if mode.startswith('stdin') else setup,
+                 stdin=data if mode.startswith('stdin') else b'') for mode in which]
+
+
+ALL_MODES = ['dc', 'dcv', 'dcq', 't', 'tv', 'l', 'lv', 'lq', 'stdin', 'stdin-v', 'dcf', 'dcfv', 'zcat', 'inplace',
+             'inplace-v']
+
+
+def member_cases():
+    """mem-*: members one after another and what may follow the last (2.7),
+    every way they are read. Listing a file with trailing zeros or garbage,
+    and in place a refused later header, are rows of their own (the two
+    published differences), so those pairs are left out here."""
+    a = gnu_n(TEXT)
+    b = gnu_n(SMALL, 9)
+    trailing = ['zeros', 'zeros-1', 'garbage', 'zeros-then-member', 'member-then-garbage', 'garbage-then-member',
+                'zeros-then-garbage']
+    refused = ['later-method7', 'later-encrypted', 'later-flag40', 'later-hcrc-bad']
+    inputs = [('two', a + b), ('three', a + b + a), ('empty-member', a + gnu_n(b'')),
+              ('zeros', a + b'\0' * 1024), ('zeros-1', a + b'\0'), ('garbage', a + b'garbage\n'),
+              ('one-byte', a + b'g'), ('magic1', a + b'\x1f'), ('magic2', a + b'\x1f\x8b'),
+              ('magic3', a + b'\x1f\x8b\x08'), ('zeros-then-member', a + b'\0' * 16 + b),
+              ('member-then-garbage', a + b + b'xyz'), ('garbage-then-member', a + b'xyz' + b),
+              ('zeros-then-garbage', a + b'\0\0\0x'), ('later-method7', a + b'\x1f\x8b\x07\x00' + b'\0' * 20),
+              ('later-encrypted', a + b[:3] + b'\x20' + b[4:]), ('later-flag40', a + b[:3] + b'\x40' + b[4:]),
+              ('later-hcrc-bad', a + framed(SMALL, flags=2, hcrc=0x1234)),
+              ('later-crc', a + b[:-8] + bytes([b[-8] ^ 1]) + b[-7:]), ('later-trunc', a + b[:-3]),
+              ('later-trunc-header', a + b[:6]), ('later-fextra', a + framed(SMALL, flags=4, extra=b'AB\x02\x00hi')),
+              ('later-btype3', a + header() + b'\x07' + b'\0' * 8), ('zeros-only', b'\0' * 8),
+              ('zero-only', b'\0')]
+    out = []
+    for label, data in inputs:
+        which = [m for m in ALL_MODES if not (label in trailing and m in ('l', 'lv', 'lq')) and
+                 not (label in refused and m.startswith('inplace'))]
+        out += modes('mem-' + label, data, which)
+    # -f copies what is not a member through, but never in place.
+    for label, data in [('plain', b'not compressed\n'), ('empty', b''), ('one', b'\x1f'), ('two', b'\x1f\x8b'),
+                        ('nul', b'\0\0\0')]:
+        out += modes('mem-pass-' + label, data, ['dcf', 'dcfv', 'stdin', 'zcat'])
+        out[-2].argv = ['gzip', '-dcf']
+        out[-1].argv = ['zcat', '-f', 'x.gz']
+        out += [Case('mem-pass-%s-inplace-f' % label, ['gunzip', '-f', 'x.gz'], fixture('x.gz', data)),
+                Case('mem-pass-%s-tf' % label, ['gzip', '-tf', 'x.gz'], fixture('x.gz', data)),
+                Case('mem-pass-%s-tfv' % label, ['gzip', '-tfv', 'x.gz'], fixture('x.gz', data)),
+                Case('mem-pass-%s-lf' % label, ['gzip', '-lf', 'x.gz'], fixture('x.gz', data))]
+    return out
+
+
+def damage_cases():
+    """bad-*: damaged members (2.8): every header and trailer refusal, crafted
+    invalid blocks, every truncation of a small member and of a second
+    member, cuts through a real stream, and several operands, where an
+    unexpected end or a format violation ends the run."""
+    g = gnu_n(TEXT)
+    crc = bytearray(g)
+    crc[-8] ^= 1
+    length = bytearray(g)
+    length[-4] = (length[-4] + 1) & 255
+    both = bytearray(crc)
+    both[-4] = (both[-4] + 1) & 255
+    flip = bytearray(g)
+    flip[50] ^= 0x55
+    inputs = [('crc', bytes(crc)), ('length', bytes(length)), ('both', bytes(both)), ('deflate', bytes(flip)),
+              ('notgz', b'this is not gzip data\n'), ('empty', b''), ('one-byte', b'\x1f'), ('magic-only', b'\x1f\x8b'),
+              ('magic3', b'\x1f\x8b\x08'), ('method7', g[:2] + b'\x07' + g[3:]), ('method0', g[:2] + b'\x00' + g[3:]),
+              ('method255', g[:2] + b'\xff' + g[3:]), ('fhcrc-good', framed(SMALL, flags=2)),
+              ('fhcrc-bad', framed(SMALL, flags=2, hcrc=0x1234)), ('fextra', framed(SMALL, flags=4, extra=b'AB\x02\x00hi')),
+              ('fextra0', framed(SMALL, flags=4, extra=b'')), ('fcomment', framed(SMALL, flags=16, comment=b'a comment')),
+              ('ftext', framed(SMALL, flags=1)),
+              ('allflags', framed(SMALL, flags=2 | 4 | 8 | 16, extra=b'AB\x02\x00hi', name=b'n.txt', comment=b'c')),
+              ('fextra-trunc', header(flags=4, extra=b'')[:10] + struct.pack('<H', 1000) + b'xx'),
+              ('fname-trunc', header(flags=8, name=b'abc')[:13]), ('fcomment-trunc', header(flags=16, comment=b'abc')[:12]),
+              ('fhcrc-trunc', header(flags=2)[:11]), ('os-ff', g[:9] + b'\xff' + g[10:]), ('xfl-ff', g[:8] + b'\xff' + g[9:])]
+    for flg in (0x20, 0x40, 0x80, 0x60, 0xc0, 0x41):
+        inputs.append(('flag%02x' % flg, g[:3] + bytes([flg]) + g[4:]))
+    out = []
+    for label, data in inputs:
+        out += modes('bad-' + label, data, ['dc', 'dcv', 't', 'tv', 'l', 'lv', 'stdin', 'inplace', 'inplace-v', 'dcf'])
+    order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+    def dynamic(hlit, hdist, lengths, rest):
+        def write(bits):
+            bits.put(1, 1)
+            bits.put(2, 2)
+            bits.put(hlit - 257, 5)
+            bits.put(hdist - 1, 5)
+            bits.put(len(lengths) - 4, 4)
+            for v in lengths:
+                bits.put(v, 3)
+            rest(bits)
+        return write
+
+    def code_lengths(*symbols):
+        cl = [0] * 19
+        for s in symbols:
+            cl[order.index(s)] = 1
+        return cl
+
+    def zero_lengths(bits):
+        left = 258
+        while left:
+            k = min(138, left)
+            bits.huff(1, 1)
+            bits.put(k - 11, 7)
+            left -= k
+        bits.put(0, 16)
+
+    def past_end(bits):
+        for _ in range(2):
+            bits.huff(1, 1)
+            bits.put(127, 7)
+        bits.put(0, 16)
+
+    def fixed_far(first):
+        def write(bits):
+            bits.put(1, 1)
+            bits.put(1, 2)
+            if not first:
+                bits.fixed(97)
+            bits.fixed(257)
+            bits.huff(4, 5)
+            bits.put(0, 1)
+            bits.fixed(256)
+        return write
+
+    blocks = [('btype3', stream(lambda b: (b.put(1, 1), b.put(3, 2), b.put(0, 13)))),
+              ('stored-nlen', stream(lambda b: (b.put(1, 1), b.put(0, 2), b.align(), b.put(5, 16), b.put(0, 16))) + b'hello'),
+              ('stored-short', stream(lambda b: (b.put(1, 1), b.put(0, 2), b.align(), b.put(5, 16), b.put(0xfffa, 16))) + b'he'),
+              ('far', stream(fixed_far(False))), ('far-first', stream(fixed_far(True))),
+              ('lit286', stream(lambda b: (b.put(1, 1), b.put(1, 2), b.fixed(97), b.huff(0xc6, 8), b.fixed(256)))),
+              ('dist30', stream(lambda b: (b.put(1, 1), b.put(1, 2), b.fixed(97), b.fixed(257), b.huff(30, 5), b.fixed(256)))),
+              ('dyn-oversubscribed', stream(dynamic(257, 1, [1] * 19, lambda b: b.put(0, 32)))),
+              ('dyn-hlit287', stream(dynamic(287, 1, [0] * 4, lambda b: b.put(0, 32)))),
+              ('dyn-hdist31', stream(dynamic(257, 31, [0] * 4, lambda b: b.put(0, 32)))),
+              ('dyn-repeat-first', stream(dynamic(257, 1, code_lengths(16, 0), lambda b: (b.huff(1, 1), b.put(0, 32))))),
+              ('dyn-no-end', stream(dynamic(257, 1, code_lengths(18, 0), zero_lengths))),
+              ('dyn-past-end', stream(dynamic(257, 1, code_lengths(18, 0), past_end))),
+              ('no-final', stream(lambda b: (b.put(0, 1), b.put(1, 2), b.fixed(97), b.fixed(256))))]
+    for label, deflate in blocks:
+        out += modes('bad-block-' + label, header() + deflate + struct.pack('<II', 0, 0), ['dc', 'tv', 'l', 'inplace'])
+    # Every truncation of a small named member, header to trailer.
+    small = framed(SMALL, flags=8 | 16 | 2, name=b'nm.txt', comment=b'cm', mtime=T0)
+    for n in range(len(small)):
+        out += modes('bad-cut-%d' % n, small[:n], ['dc', 'tv', 'l'])
+    # Every truncation of a second member after a whole one.
+    second = gnu_n(SMALL)
+    for n in range(1, len(second)):
+        out += modes('bad-cut2-%d' % n, g + second[:n], ['dcv', 'inplace'])
+    # Cuts through real streams (fixed, dynamic and stored blocks): what was
+    # decoded before the cut is written.
+    rand = random.Random(3)
+    mixed = TEXT[:20000] + rand.randbytes(3000) + TEXT[:5000]
+    for label, data, level in [('dyn1', mixed, 1), ('dyn9', mixed, 9), ('fixed', b'abcabcabd' * 30 + b'xyz', 6),
+                               ('stored', rand.randbytes(3000), 6), ('small', SMALL, 9)]:
+        member = gnu_n(data, level)
+        for n in range(11, len(member) - 8, max(1, (len(member) - 19) // 40)):
+            out += modes('bad-cutd-%s-%d' % (label, n), member[:n], ['dc'])
+    fixed = Bits()
+    fixed.put(1, 1)
+    fixed.put(1, 2)
+    for ch in b'abcdefgh\x90\x91\x92':
+        fixed.fixed(ch)
+    fixed.fixed(257)
+    fixed.huff(0, 5)
+    fixed.fixed(256)
+    fixed = fixed.done()
+    for n in range(1, len(fixed) + 1):
+        out += modes('bad-cutf-%d' % n, header() + fixed[:n], ['dc'])
+    # Several operands.
+    good = gnu_n(TEXT)
+    sm = gnu_n(SMALL)
+    files = fixtures(('bad.gz', bytes(crc)), ('good.gz', good), ('warn.gz', good + b'junk'), ('cut.gz', good[:100]),
+                     ('head.gz', good[:5]), ('magic.gz', b'\x1f\x8b'), ('flip.gz', bytes(flip)),
+                     ('len.gz', bytes(length)), ('m7.gz', g[:2] + b'\x07' + g[3:]), ('p.gz', b'plain\n'),
+                     ('b.gz', sm))
+    for label, args in [('bad-good', ['-dc', 'bad.gz', 'good.gz']), ('warn-good', ['-dc', 'warn.gz', 'good.gz']),
+                        ('warn-bad', ['-t', 'warn.gz', 'bad.gz']), ('missing-warn', ['-t', 'missing.gz', 'warn.gz']),
+                        ('bad-good-v', ['-tv', 'bad.gz', 'good.gz']), ('m7-good-v', ['-dcv', 'm7.gz', 'good.gz']),
+                        ('p-good', ['-dc', 'p.gz', 'good.gz']), ('len-good', ['-t', 'len.gz', 'good.gz']),
+                        ('cut-good', ['-dc', 'cut.gz', 'good.gz']), ('cut-good-t', ['-t', 'cut.gz', 'good.gz']),
+                        ('cut-good-tv', ['-tv', 'cut.gz', 'good.gz']), ('head-good', ['-dc', 'head.gz', 'good.gz']),
+                        ('magic-good', ['-dc', 'magic.gz', 'good.gz']), ('flip-good', ['-t', 'flip.gz', 'good.gz']),
+                        ('inplace', ['-d', 'bad.gz', 'good.gz', 'warn.gz', 'm7.gz', 'p.gz', 'b.gz']),
+                        ('inplace-v', ['-dv', 'bad.gz', 'good.gz', 'warn.gz', 'p.gz', 'b.gz']),
+                        ('inplace-cut', ['-d', 'good.gz', 'cut.gz', 'b.gz']),
+                        ('inplace-flip', ['-d', 'b.gz', 'flip.gz', 'good.gz'])]:
+        out.append(Case('bad-multi-' + label, ['gzip'] + args, files))
+    return out
+
+
+def listing_cases():
+    """list-*: gzip -l, -lv and -lq (2.9): the rows, totals and the extra
+    totals line a failed file prints, dates, names, standard input, and the
+    ratio at the edges of its rounding."""
+    a = gnu_n(TEXT)
+    b = gnu_n(SMALL, 9)
+    bad = bytearray(a)
+    bad[-8] ^= 1
+    named = framed(TEXT, flags=8, name=b'orig-name.txt', mtime=T0)
+    files = fixtures(('a.gz', a), ('b.gz', b), ('bad.gz', bytes(bad)), ('named.gz', named), ('x.foo', a),
+                     ('plain', b'plain\n'), ('e.gz', gnu_n(b'')), ('m7.gz', a[:2] + b'\x07' + a[3:]),
+                     ('enc.gz', a[:3] + b'\x20' + a[4:]), ('t.gz', a[:100]), ('p.gz', b'plain\n'),
+                     ('len.gz', a[:-4] + bytes([(a[-4] + 1) & 255]) + a[-3:]),
+                     ('rand.gz', gnu_n(random.Random(7).randbytes(5000))), ('n' * 60 + '.gz', a),
+                     ('two.gz', a + b), ('h.gz', framed(b'a' * 70000, sized_deflate(70000, 0))))
+    out = []
+    for label, args, stdin in [
+            ('one', ['-l', 'a.gz'], b''), ('two', ['-l', 'a.gz', 'b.gz'], b''),
+            ('three', ['-l', 'a.gz', 'b.gz', 'named.gz'], b''), ('lv', ['-lv', 'a.gz'], b''),
+            ('lv-three', ['-lv', 'a.gz', 'b.gz', 'named.gz'], b''), ('lq', ['-lq', 'a.gz'], b''),
+            ('lq-two', ['-lq', 'a.gz', 'b.gz'], b''), ('lvq', ['-lvq', 'a.gz', 'b.gz'], b''),
+            ('lqv', ['-lqv', 'a.gz', 'b.gz'], b''), ('N', ['-lN', 'named.gz'], b''), ('n', ['-ln', 'named.gz'], b''),
+            ('default-named', ['-l', 'named.gz'], b''), ('N-two', ['-lN', 'named.gz', 'a.gz'], b''),
+            ('stdin', ['-l'], a), ('stdin-dash', ['-l', '-'], a), ('dash-two', ['-l', '-', 'a.gz'], b),
+            ('stdin-N', ['-lN'], named), ('foo', ['-l', 'x.foo'], b''), ('foo-two', ['-l', 'x.foo', 'a.gz'], b''),
+            ('noext', ['-l', 'a'], b''), ('plain', ['-l', 'plain'], b''), ('plain-f', ['-lf', 'plain'], b''),
+            ('empty', ['-l', 'e.gz'], b''), ('empty-lv', ['-lv', 'e.gz'], b''), ('e-e', ['-l', 'e.gz', 'e.gz'], b''),
+            ('e-a', ['-l', 'e.gz', 'a.gz'], b''), ('a-e', ['-l', 'a.gz', 'e.gz'], b''), ('rand', ['-l', 'rand.gz'], b''),
+            ('longname', ['-l', 'n' * 60 + '.gz'], b''), ('width', ['-l', 'h.gz'], b''),
+            ('members', ['-l', 'two.gz'], b''), ('members-lv', ['-lv', 'two.gz'], b''),
+            ('same-twice', ['-l', 'a.gz', 'a.gz'], b''), ('missing-ok', ['-l', 'nofile.gz', 'a.gz'], b''),
+            ('ok-missing', ['-l', 'a.gz', 'no.gz'], b''), ('missing-missing', ['-l', 'no1.gz', 'no2.gz'], b''),
+            ('ok-bad', ['-l', 'a.gz', 'bad.gz'], b''), ('bad-ok', ['-l', 'bad.gz', 'a.gz'], b''),
+            ('bad-bad', ['-l', 'bad.gz', 'bad.gz'], b''), ('a-bad-b', ['-l', 'a.gz', 'bad.gz', 'b.gz'], b''),
+            ('a-bad-bad', ['-l', 'a.gz', 'bad.gz', 'bad.gz'], b''), ('bad-a-bad', ['-l', 'bad.gz', 'a.gz', 'bad.gz'], b''),
+            ('a-a-bad', ['-l', 'a.gz', 'a.gz', 'bad.gz'], b''), ('a-len', ['-l', 'a.gz', 'len.gz'], b''),
+            ('a-p', ['-l', 'a.gz', 'p.gz'], b''), ('a-p-b', ['-l', 'a.gz', 'p.gz', 'b.gz'], b''),
+            ('a-m7', ['-l', 'a.gz', 'm7.gz'], b''), ('a-enc', ['-l', 'a.gz', 'enc.gz'], b''),
+            ('a-cut', ['-l', 'a.gz', 't.gz'], b''), ('cut-a', ['-l', 't.gz', 'a.gz'], b''),
+            ('q-a-bad', ['-lq', 'a.gz', 'bad.gz'], b''), ('lv-a-bad-b', ['-lv', 'a.gz', 'bad.gz', 'b.gz'], b''),
+            ('d', ['-dl', 'a.gz'], b''), ('c', ['-cl', 'a.gz'], b''), ('t', ['-tl', 'a.gz'], b''), ('k', ['-lk', 'a.gz'], b'')]:
+        out.append(Case('list-' + label, ['gzip'] + args, None if label in ('stdin', 'stdin-dash', 'stdin-N') else files,
+                        stdin=stdin))
+    # Dates: -lv shows the file's time; -lvN and -lvM the last nonzero header time.
+    for when in (T0, 1699142400, 1000000000, 4000000000, 0):
+        member = framed(SMALL, flags=8, name=b'hdr-name', mtime=when)
+        for opt in ('-lv', '-lvN', '-lvM', '-lvm', '-lN'):
+            out.append(Case('list-date-%d%s' % (when, opt), ['gzip', opt, 'x.gz'], fixture('x.gz', member)))
+    for when in (1000000000, 4000000000, 0, 1699142400):
+        def setup(work, when=when):
+            put(work, 'x.gz', framed(SMALL), mtime=when)
+        out.append(Case('list-filetime-%d' % when, ['gzip', '-lv', 'x.gz'], setup))
+    for label, data in [('second-zero', framed(SMALL, mtime=1000000000, flags=8, name=b'first') + framed(TEXT[:99])),
+                        ('first-unnamed', framed(SMALL) + framed(TEXT[:99], mtime=1000000000, flags=8, name=b'second')),
+                        ('both', framed(SMALL, mtime=T0, flags=8, name=b'first') +
+                         framed(TEXT[:999], mtime=1000000000, flags=8, name=b'second'))]:
+        out.append(Case('list-members-%s-lvN' % label, ['gzip', '-lvN', 'x.gz'], fixture('x.gz', data)))
+        out.append(Case('list-members-%s-lv' % label, ['gzip', '-lv', 'x.gz'], fixture('x.gz', data)))
+    # The ratio: two-member files (all their bytes count) sized so that
+    # 1000(u - c)/u ends in exactly .5, then one-member files of every shape.
+    picks, rand = [], random.Random(11)
+    for u in range(60, 2400, 7):
+        for c in range(70, 260):
+            if (2000 * (u - c)) % u == 0 and (2000 * (u - c) // u) % 2 == 1:
+                picks.append((u, c))
+    rand.shuffle(picks)
+    made = 0
+    for u, c in picks:
+        ua = u // 2
+        first = framed(b'a' * ua, sized_deflate(ua, 0))
+        deflate = sized_deflate(u - ua, 0)
+        extra = c - len(first) - 12 - len(deflate) - 8
+        if extra < 0:
+            continue
+        data = first + framed(b'a' * (u - ua), deflate, flags=4, extra=b'E' * extra)
+        out.append(Case('list-ratio-tie-%d-%d' % (u, c), ['gzip', '-l', 'x.gz'], fixture('x.gz', data)))
+        made += 1
+        if made == 30:
+            break
+    for i in range(30):
+        u = rand.choice([0, 1, rand.randint(2, 50), rand.randint(50, 5000), rand.randint(5000, 300000)])
+        deflate = sized_deflate(u, rand.randint(0, u + 40))
+        data = framed(b'a' * u, deflate, flags=rand.choice([0, 4, 8, 16]), extra=b'E' * rand.randint(0, 30),
+                       name=b'nm', comment=b'cm')
+        out.append(Case('list-ratio-%d' % i, ['gzip', '-l', 'x.gz'], fixture('x.gz', data)))
+    return out
+
+
+def verbose_cases():
+    """verbose-*: -v when compressing (each percentage by its own member's
+    sizes, the rest of the line GNU gzip's) and when decompressing."""
+    rand = random.Random(5)
+    out = []
+    for label, data in [('empty', b''), ('one', b'a'), ('small', SMALL), ('text', TEXT), ('random', rand.randbytes(3000))]:
+        setup = fixture('a', data)
+        for form, args, stdin, keep in [('inplace', ['-v', 'a'], b'', True), ('k', ['-vk', 'a'], b'', True),
+                                        ('c', ['-vc', 'a'], b'', True), ('stdin', ['-v'], data, False),
+                                        ('n', ['-vn', 'a'], b'', True), ('9', ['-v9', 'a'], b'', True)]:
+            case = Case('verbose-c-%s-%s' % (label, form), ['gzip'] + args, setup if keep else None, stdin=stdin,
+                        compressed=True)
+            case.ratio = True
+            out.append(case)
+    for label, args in [('two', ['-v', 'a', 'b']), ('two-c', ['-vc', 'a', 'b']), ('qv', ['-qv', 'a']), ('vq', ['-vq', 'a'])]:
+        case = Case('verbose-c-' + label, ['gzip'] + args, fixtures(('a', TEXT), ('b', SMALL)), compressed=True)
+        case.ratio = True
+        out.append(case)
+    a = gnu_n(TEXT)
+    files = fixtures(('a.gz', a), ('b.gz', gnu_n(SMALL)))
+    for label, argv, stdin in [('d', ['gzip', '-dv', 'a.gz'], b''), ('dk', ['gzip', '-dvk', 'a.gz'], b''),
+                               ('dc', ['gzip', '-dvc', 'a.gz'], b''), ('zcat', ['zcat', '-v', 'a.gz'], b''),
+                               ('gunzip', ['gunzip', '-v', 'a.gz'], b''), ('stdin', ['gzip', '-dv'], a),
+                               ('stdin-c', ['gzip', '-dvc'], a), ('two', ['gzip', '-dv', 'a.gz', 'b.gz'], b''),
+                               ('dvq', ['gzip', '-dvq', 'a.gz'], b''), ('dqv', ['gzip', '-dqv', 'a.gz'], b'')]:
+        out.append(Case('verbose-d-' + label, argv, None if stdin else files, stdin=stdin))
+    return out
+
+
+def test_cases():
+    """test-*: gzip -t and its -v, -q and standard input forms."""
+    a = gnu_n(TEXT)
+    bad = bytearray(a)
+    bad[-8] ^= 1
+    files = fixtures(('a.gz', a), ('b.gz', gnu_n(SMALL)), ('bad.gz', bytes(bad)), ('plain', b'plain\n'))
+    out = []
+    for label, argv, stdin in [('one', ['gzip', '-t', 'a.gz'], b''), ('two-v', ['gzip', '-tv', 'a.gz', 'b.gz'], b''),
+                               ('bad-v', ['gzip', '-tv', 'bad.gz', 'a.gz'], b''), ('stdin', ['gzip', '-t'], a),
+                               ('stdin-v', ['gzip', '-tv'], a), ('stdin-dash-v', ['gzip', '-tv', '-'], a),
+                               ('stdin-bad-v', ['gzip', '-tv'], bytes(bad)), ('q', ['gzip', '-tq', 'a.gz'], b''),
+                               ('q-bad', ['gzip', '-tq', 'bad.gz'], b''), ('plain', ['gzip', '-t', 'plain'], b''),
+                               ('plain-v', ['gzip', '-tv', 'plain'], b''), ('c', ['gzip', '-tc', 'a.gz'], b''),
+                               ('d-v', ['gzip', '-dtv', 'a.gz'], b''), ('zcat-v', ['zcat', '-tv', 'a.gz'], b''),
+                               ('gunzip-v', ['gunzip', '-tv', 'a.gz'], b''), ('missing-v', ['gzip', '-tv', 'no.gz', 'a.gz'], b''),
+                               ('noext', ['gzip', '-t', 'a'], b''), ('vv', ['gzip', '-tvv', 'a.gz'], b''),
+                               ('k', ['gzip', '-tk', 'a.gz'], b''), ('gunzip', ['gunzip', '-t', 'a.gz'], b''),
+                               ('zcat', ['zcat', '-t', 'a.gz'], b'')]:
+        out.append(Case('test-' + label, argv, None if stdin else files, stdin=stdin))
     return out
 
 
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
-            tty_cases() + status_cases() + notyet_cases() + blocked_cases())
+            tty_cases() + status_cases() + notyet_cases() + blocked_cases() + member_cases() + damage_cases() +
+            listing_cases() + verbose_cases() + test_cases())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
