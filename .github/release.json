@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "name": "huddle",
+  "manifest": "src/wolf.pkg",
+  "gate_workflow": ".github/workflows/release-gate.yml",
+  "gate_profile": "full",
+  "build": ["tools/build", "--release"],
+  "binaries": {
+    "huddle": "target/release/huddle"
+  },
+  "version_args": ["--version"],
+  "version_pattern": "^huddle (?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)$",
+  "extra_files": ["LICENSE-TRAINING-DATA"],
+  "smoke": [
+    ["{bin}/huddle", "--version"],
+    ["{bin}/huddle", "-n", "-k", "{bin}/LICENSE-TRAINING-DATA"],
+    ["{bin}/huddle", "-t", "{bin}/LICENSE-TRAINING-DATA.gz"],
+    ["{bin}/huddle", "-d", "-c", "{bin}/LICENSE-TRAINING-DATA.gz"]
+  ]
+}
