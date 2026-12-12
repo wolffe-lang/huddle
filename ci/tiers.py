@@ -56,7 +56,7 @@ def main():
     payload = json.loads(pathlib.Path(path).read_text()) if path else {}
     # The pinned release adapter binds EVENT to workflow_dispatch at a tag.
     # Normal CI supplies the actual event; direct callers retain its old default.
-    event = os.environ.get('EVENT', os.environ.get('GITHUB_EVENT_NAME', ''))
+    event = os.environ.get('GITHUB_EVENT_NAME', '')
     tier = select(event, payload, os.environ.get('GITHUB_REF', ''), os.environ.get('REQUESTED_TIER', ''))
     values = legs(tier)
     print('tiers: event=' + event + ' ' + ' '.join(k + '=' + v for k, v in values.items()))
