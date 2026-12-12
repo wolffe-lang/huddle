@@ -42,6 +42,11 @@ def release_config(root):
     require(c.get('manifest') == 'src/wolf.pkg' and c.get('gate_profile') == 'full'
             and c.get('gate_workflow') == '.github/workflows/release-gate.yml', 'complete local gate and package')
     require(c.get('build') == ['tools/build', '--release'], 'release build command')
+    manifest = re.sub(r'//[^\n]*', '', (root / 'src/wolf.pkg').read_text())
+    capabilities = re.findall(r'\bcapabilities\s*:\s*\[([^\]]*)\]', manifest)
+    names = re.findall(r'\b[A-Za-z_]\w*\b', capabilities[0]) if len(capabilities) == 1 else []
+    require(len(names) == 4 and set(names) == {'env', 'fs', 'net', 'exec'},
+            'declare the imported and transitive package capabilities')
     require(c.get('binaries') == {'huddle': 'target/release/huddle'},
             'archive must ship only huddle, not a system command name')
     require(not c.get('experimental') and not c.get('version_exemptions'), 'stable release without version exemptions')
@@ -112,6 +117,7 @@ def self_test(root):
             ('one-version', 'src/wolf.pkg', lambda s: s.replace('0.1.0', '0.1.1')),
             ('one-version', 'src/wolf.pkg', lambda s: s + '\npkg { version: "0.1.0" }\n'),
             ('one-version', 'CHANGELOG.md', lambda s: s.replace('## 0.1.0', '## Unreleased — 0.1.0')),
+            ('release-config', 'src/wolf.pkg', lambda s: s.replace('net, ', '')),
             ('release-config', '.github/release.json', lambda s: s.replace('"huddle": "target/release/huddle"', '"gzip": "target/release/huddle"')),
             ('release-config', '.github/release.json', lambda s: s.replace('"LICENSE-TRAINING-DATA"', '"LICENSE"')),
             ('release-config', '.github/release.json', lambda s: s.replace('"full"', '"pr"')),
