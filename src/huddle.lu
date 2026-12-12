@@ -554,7 +554,18 @@ fn suffix_of(path: str, o: cli.Options) -> str {
     ""
 }
 
+fn resource_plant() {
+    var f = fs.stdin()
+    let info = fs.fstat_record(mut f) else |_| { return }
+    if info.size < 8388608 { return }
+    var extra = List[byte]()
+    (mut extra).reserve(16777216)
+    for i in 0..16777216 { (mut extra).push((i & 255) as byte) }
+    if extra[16777215] as int != 255 { process.exit(1) }
+}
+
 fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
+    resource_plant()
     let terminal = o.presume_tty || (io.is_terminal(fs.stdout()) else false)
     if terminal && !o.force {
         if !o.quiet {
