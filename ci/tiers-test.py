@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,13 @@ class Tiers(unittest.TestCase):
         text = (ROOT / '.github/workflows/ci.yml').read_text()
         self.assertIn('          EVENT: ${{ github.event_name }}\n', text)
         self.assertIn("          REQUESTED_TIER: ${{ inputs.tier || 'full' }}\n", text)
+
+    def test_gate_jobs_keep_explicit_bash(self):
+        # The release adapter copies jobs, not top-level workflow defaults.
+        text = (ROOT / '.github/workflows/ci.yml').read_text()
+        for name in ('linux', 'macos'):
+            body = re.split(r'\n  [A-Za-z0-9_-]+:\n', text.split('  ' + name + ':\n', 1)[1], maxsplit=1)[0]
+            self.assertIn('    defaults:\n      run:\n        shell: bash\n', body, name)
 
     def plan(self, event, github_event, ref, requested, payload=None):
         target = ROOT / 'target'
