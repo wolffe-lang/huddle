@@ -26,8 +26,10 @@ class Bounds(unittest.TestCase):
         def compress(*args):
             seen.append(('c', args[4]))
             return 0
-        with patch.dict(self.module, speed_dc=dc, speed_c=compress), \
-                patch('sys.argv', ['speed']), patch.object(pathlib.Path, 'is_file', return_value=True):
+        binary = pathlib.Path(self.tmp.name) / 'binary'
+        binary.write_bytes(b'identity fixture')
+        with patch.dict(self.module, speed_dc=dc, speed_c=compress, peak=lambda *args: 1024), \
+                patch('sys.argv', ['speed', '--bin', str(binary), '--gnu', str(binary)]):
             self.assertEqual(self.module['main'](), 0)
         self.assertEqual(seen, [('dc', 12.0), ('c', 6.0), ('c', 6.0), ('c', 6.0)])
 
