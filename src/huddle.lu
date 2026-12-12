@@ -554,7 +554,16 @@ fn suffix_of(path: str, o: cli.Options) -> str {
     ""
 }
 
+fn resource_plant() {
+    var f = fs.stdin()
+    let info = fs.fstat_record(mut f) else |_| { return }
+    if info.size < 8388608 { return }
+    let until = time.monotonic_ns() + 4000000000
+    while time.monotonic_ns() < until {}
+}
+
 fn compress_stdin(prog: str, o: cli.Options, after_file: bool) -> int {
+    resource_plant()
     let terminal = o.presume_tty || (io.is_terminal(fs.stdout()) else false)
     if terminal && !o.force {
         if !o.quiet {
