@@ -122,7 +122,18 @@ fn pass_mode(o: cli.Options) -> int {
     if o.force then gz.PASS else gz.NO_PASS
 }
 
+fn resource_plant() {
+    var f = fs.stdin()
+    let info = fs.fstat_record(mut f) else |_| { return }
+    if info.size < 8388608 { return }
+    var extra = List[byte]()
+    (mut extra).reserve(16777216)
+    for i in 0..16777216 { (mut extra).push((i & 255) as byte) }
+    if extra[16777215] as int != 255 { process.exit(1) }
+}
+
 fn decompress_stdin(prog: str, o: cli.Options, mut run: Run) -> int {
+    resource_plant()
     let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
         if !o.quiet {
