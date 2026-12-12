@@ -31,6 +31,8 @@ def leaves(host, tier):
         work = os.environ.get('HUDDLE_ORACLE_WORK', str(ROOT / 'target' / 'oracle-root'))
         return [('root-owner', PY + ['tools/oracle', '--root', '--bin', 'target/release/huddle', '--work', work])]
     steps = [('ci-plan-test', PY + ['ci/tiers-test.py']),
+             ('release-configuration', PY + ['ci/release-test.py', '--self-test']),
+             ('release-roundtrip-self-test', PY + ['ci/release-smoke-test.py']),
              ('resource-self-test', PY + ['tools/speed-test.py']),
              ('local-oracle-self-test', PY + ['tools/oracle-local-test.py']),
              ('toolchain-pin', PY + ['tools/fetch-toolchain', '--verify']),
