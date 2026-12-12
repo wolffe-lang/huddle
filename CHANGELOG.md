@@ -2,6 +2,12 @@
 
 ## Unreleased — 0.1.0
 
+- Release resource gates on Linux and macOS: at most 12 times GNU gzip's
+  CPU for decompression, 6 times for compression at levels 1, 6 and 9, and
+  4 times its peak resident memory on fixed fixtures. Five interleaved
+  readings print their spreads; native builds are measured report-only.
+  macOS stages and caches a digest-checked local GNU gzip 1.15 build.
+
 - Members and damage as GNU gzip reads them: trailing zero bytes and
   garbage, a lone trailing byte, `-f` copying what is not a member through,
   every header, trailer and block error in GNU gzip's words, a cut-short

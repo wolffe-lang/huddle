@@ -7,7 +7,7 @@ tarball.
 | Platform | Coverage |
 | --- | --- |
 | Linux x86-64 | Ubuntu 24.04 oracle container; native and release builds and the gate |
-| macOS arm64 | Native and release builds and the checks that need no oracle |
+| macOS arm64 | Native and release builds, resource gates against a digest-checked local GNU build, and the checks that need no command oracle |
 
 ## Status
 
@@ -140,15 +140,35 @@ dated package snapshot):
     tools/fetch-oracle           # build GNU gzip 1.15, check its digests
     tools/gate --host linux      # every acceptance leaf, one END line each
 
-`tools/gate --host macos` runs the leaves that need no oracle.
-`tools/speed` compares huddle's CPU time with GNU gzip's on the same host
-(`gzip -dc` of one large member, and compressing at levels 1, 6 and 9, the
-least of five runs each) and prints each ratio; the gate allows at most 50
-times GNU gzip's, a loose bound that catches a quadratic slowdown, not a
-performance target. `tools/memory` compresses 4 GiB and one byte of zeros
-through a pipe and decompresses the member through another, and holds
-huddle's peak resident size under 32 MiB each way; it runs in the full tier
-(`tools/gate --host linux --tier full`).
+On macOS, run `python3 -I tools/fetch-local-oracle` before
+`tools/gate --host macos`. It builds the same SHA-256-pinned GNU gzip 1.15
+archive without reading its source, stages it under `.oracle-local/`, and
+records and checks its installed binary digest. The hosted job caches that
+stage by the source pin and build recipe; it is not the Linux container's
+separately pinned build.
+
+`tools/speed` compares release huddle with GNU gzip on fixed, digest-checked
+fixtures: `-dc` of a 77,359,205-byte corpus and `-1 -c`, `-6 -c`, `-9 -c`
+of a 15,383,022-byte corpus. Release CPU is bounded at 12 times GNU's for
+decompression and 6 times for compression. Each side contributes five
+interleaved readings of its child's user plus system CPU; the ratio uses
+the minimum on each side. Peak resident size is measured in separate
+executions of the identical command under a small supervisor, so Python's
+high-water mark is not inherited. The largest huddle peak must be at most
+4 times the smallest GNU peak, chosen with at least twofold headroom over
+the observed ratios when setting the bound. Every sample, spread, whole command and
+binary digest is printed. These are fixture bounds, not a universal speed
+or memory claim.
+
+Both host gates enforce these release bounds and run the native binary
+with `--report-only`: native CPU and peaks are observations, not resource
+verdicts. In the initial native macOS reading, level-1 compression took
+7.1 times GNU gzip 1.15's CPU; the release reading was 3.1 times.
+`tools/speed-test.py` exercises the measurement and verdict failure paths.
+`tools/memory` retains the separate 4 GiB plus one byte streaming check:
+compressing zeros through a pipe, decompressing the member through another,
+and holding huddle's peak resident size under 32 MiB each way. It runs in
+the full Linux tier (`tools/gate --host linux --tier full`).
 `tools/sweep check` (the gate's `sweep-table` leaf, on both hosts) rebuilds
 the sweep's 21 inputs, refusing any whose SHA-256 differs from
 `tools/sweep-inputs.json`, and requires the committed levels to stay within
