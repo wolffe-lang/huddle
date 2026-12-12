@@ -33,6 +33,10 @@ jobs:
         run: python3 -I ci/tiers-test.py
       - name: Test the oracle inputs' fetch and the offline image
         run: python3 -I ci/oracle-inputs-test.py
+      - name: Test the resource rows and local oracle cache
+        run: |
+          python3 -I tools/speed-test.py
+          python3 -I tools/oracle-local-test.py
       - name: Select real execution legs
         id: plan
         env:
@@ -169,6 +173,15 @@ jobs:
           key: huddle-sweep-archive-${{ hashFiles('tools/sweep-inputs.json') }}
       - name: Fetch the sweep's archive by digest (read, never run)
         run: python3 -I tools/sweep stage
+      - name: Cache the digest-pinned local GNU oracle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .oracle-local/gzip
+            .oracle-local/identity.json
+          key: huddle-local-oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('huddle-oracle.toml', 'tools/fetch-local-oracle') }}
+      - name: Build or verify the local GNU oracle without reading its source
+        run: python3 -I tools/fetch-local-oracle
       - name: Execute every macOS gate leaf
         env:
           TIER: ${{ needs.plan.outputs.tier }}
@@ -179,7 +192,9 @@ jobs:
         with:
           name: macos-evidence
           if-no-files-found: warn
-          path: target/gate-macos.log
+          path: |
+            target/gate-macos.log
+            .oracle-local/identity.json
   tier:
     name: tier ${{ needs.plan.outputs.tier || 'unplanned' }}
     needs: [plan, linux, macos]

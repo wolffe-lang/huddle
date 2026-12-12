@@ -29,23 +29,29 @@ def leaves(host, tier):
         work = os.environ.get('HUDDLE_ORACLE_WORK', str(ROOT / 'target' / 'oracle-root'))
         return [('root-owner', PY + ['tools/oracle', '--root', '--bin', 'target/release/huddle', '--work', work])]
     steps = [('ci-plan-test', PY + ['ci/tiers-test.py']),
+             ('resource-self-test', PY + ['tools/speed-test.py']),
+             ('local-oracle-self-test', PY + ['tools/oracle-local-test.py']),
              ('toolchain-pin', PY + ['tools/fetch-toolchain', '--verify']),
              ('format', ['.wolf-bin/wolf', 'fmt', '--check', 'src']),
              ('vendor-den', PY + ['tools/check-vendor']),
              ('command-build', ['tools/build', '--all']),
              ('unit-native', PY + ['tools/check-test'])]
     if host == 'macos':
-        steps += [('sweep-table', PY + ['tools/sweep', 'check', '--bin', 'target/release/huddle'])]
+        steps += [('local-oracle-pin', PY + ['tools/fetch-local-oracle', '--verify']),
+                  ('sweep-table', PY + ['tools/sweep', 'check', '--bin', 'target/release/huddle'])]
     if host == 'linux':
         steps += [('oracle-pin', PY + ['tools/fetch-oracle', '--verify']),
                   ('harness-self-test', PY + ['tools/oracle', '--self-test']),
                   ('sweep-table', PY + ['tools/sweep', 'check', '--bin', 'target/release/huddle',
                                         '--gnu', '.oracle/gzip/bin/gzip']),
                   ('command-oracle-native', PY + ['tools/oracle', '--bin', 'target/native/huddle']),
-                  ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle']),
-                  ('speed', PY + ['tools/speed', '--bin', 'target/release/huddle'])]
+                  ('command-oracle-release', PY + ['tools/oracle', '--bin', 'target/release/huddle'])]
         if tier == 'full':
             steps += [('memory-4g', PY + ['tools/memory', '--bin', 'target/release/huddle'])]
+    oracle = '.oracle/gzip/bin/gzip' if host == 'linux' else '.oracle-local/gzip/bin/gzip'
+    steps += [('resource-release', PY + ['tools/speed', '--bin', 'target/release/huddle', '--gnu', oracle]),
+              ('resource-native-report', PY + ['tools/speed', '--bin', 'target/native/huddle', '--gnu', oracle,
+                                               '--report-only'])]
     steps += [('public-text', PY + ['tools/check-public'])]
     if host == 'linux' and tier == 'sweep':
         steps += [('sweep-observe', PY + ['tools/sweep', 'run', '--gnu', '.oracle/gzip/bin/gzip',

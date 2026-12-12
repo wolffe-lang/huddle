@@ -1,5 +1,6 @@
 .wolf-bin/
 .oracle/
+.oracle-local/
 target/
 __pycache__/
 *.pyc
