@@ -2,7 +2,12 @@
 """Every pull request runs the Linux gate; full adds macOS. Exits 1 on any
 failure, so the gate leaf cannot pass on a printed FAIL."""
 import importlib.util
+import json
+import os
 import pathlib
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -78,6 +83,42 @@ class Tiers(unittest.TestCase):
 
     def test_sweep_plans_linux_only(self):
         self.assertEqual(self.module.legs('sweep'), {'tier': 'sweep', 'linux': 'true', 'macos': 'false'})
+
+    def test_explicit_event_plans_tag_as_full(self):
+        self.assertEqual(self.plan('workflow_dispatch', 'push', 'refs/tags/v0.1.0', 'full'),
+                         'tiers: event=workflow_dispatch tier=full linux=true macos=true')
+
+    def test_event_binding_preserves_regular_events(self):
+        self.assertEqual(self.plan('push', 'push', 'refs/heads/trunk', 'full'),
+                         'tiers: event=push tier=full linux=true macos=true')
+        self.assertEqual(self.plan('pull_request', 'pull_request', 'refs/pull/1/merge', 'full'),
+                         'tiers: event=pull_request tier=pr linux=true macos=false')
+        self.assertEqual(self.plan('pull_request', 'pull_request', 'refs/pull/1/merge', 'full',
+                                   {'pull_request': {'labels': [{'name': 'full-matrix'}]}}),
+                         'tiers: event=pull_request tier=full linux=true macos=true')
+        self.assertEqual(self.plan('workflow_dispatch', 'workflow_dispatch', 'refs/heads/trunk', 'sweep'),
+                         'tiers: event=workflow_dispatch tier=sweep linux=true macos=false')
+
+    def test_ci_exposes_adapter_event_and_full_default(self):
+        text = (ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertIn('          EVENT: ${{ github.event_name }}\n', text)
+        self.assertIn("          REQUESTED_TIER: ${{ inputs.tier || 'full' }}\n", text)
+
+    def plan(self, event, github_event, ref, requested, payload=None):
+        target = ROOT / 'target'
+        target.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='plan-test-', dir=target) as tmp:
+            home = pathlib.Path(tmp)
+            event_file = home / 'event.json'
+            event_file.write_text(json.dumps(payload or {}))
+            env = dict(os.environ, EVENT=event, GITHUB_EVENT_NAME=github_event,
+                       GITHUB_REF=ref, GITHUB_EVENT_PATH=str(event_file), REQUESTED_TIER=requested,
+                       HOME=str(home), SHELL='/bin/sh')
+            env.pop('GITHUB_OUTPUT', None)
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'ci/tiers.py')],
+                                    env=env, cwd=home, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout.strip()
 
     def test_sweep_verdict_requires_linux(self):
         self.module.verdict('sweep', {'linux': {'result': 'success'}, 'macos': {'result': 'skipped'}})
