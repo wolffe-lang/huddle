@@ -84,8 +84,11 @@ def release_workflows(root):
     rehearsal = (root / '.github/workflows/release-rehearsal.yml').read_text()
     require("'LICENSE-TRAINING-DATA'" in rehearsal and "'ci/**'" in rehearsal,
             'rehearsal covers the permission and planner inputs')
-    require('release-smoke.py' in rehearsal and '--expect-sha "$GITHUB_SHA"' in rehearsal,
+    require('release-smoke.py' in rehearsal and '--expect-sha "$SOURCE_SHA"' in rehearsal,
             'clean rehearsal checks the actual archive and commit')
+    require('  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}' in rehearsal
+            and rehearsal.count('ref: ${{ github.event.pull_request.head.sha || github.sha }}') == 2,
+            'prepare, build and smoke bind to the same exact source head')
     require(not re.search(r'tool-release (?:stage|draft-download|draft-smoke|public-smoke)\b', rehearsal),
             'rehearsal cannot draft or download releases')
 
@@ -133,7 +136,8 @@ def self_test(root):
             path.write_text(before)
         # Dating the already released heading is allowed without changing the version.
         path = fixture / 'CHANGELOG.md'
-        path.write_text(path.read_text().replace('## 0.1.0', '## 0.1.0 — 2000-01-01', 1))
+        path.write_text(re.sub(r'^## 0\.1\.0(?: — \d{4}-\d{2}-\d{2})?$',
+                               '## 0.1.0 — 2000-01-01', path.read_text(), count=1, flags=re.M))
         one_version(fixture)
     print('PASS release-self-test controls=%d exact-red-sets=yes dated-heading=yes' % len(controls))
 
