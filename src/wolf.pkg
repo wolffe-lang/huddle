@@ -3,5 +3,6 @@ pkg {
     name: "huddle",
     version: "0.1.0",
     edition: "1",
-    capabilities: [env, fs],
+    // std.process also reaches net and exec transitively; wolf audit records it.
+    capabilities: [env, fs, net, exec],
 }
