@@ -127,6 +127,49 @@ Not yet supported, each refused by name with status 1, the input kept:
   entry `-r` finds or a stored name `-N` would restore, each `gzip: NAME: file
   names that are not UTF-8 are not supported yet`. Nothing else is touched.
 
+## Running a release archive
+
+Release archives are named `huddle-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
+for Linux x86-64 and `huddle-0.1.0-aarch64-apple-darwin.tar.gz` for macOS
+arm64, each with a `.sha256` sidecar. Download the archive and its sidecar
+from the same release. Check the digest before unpacking; on Linux:
+
+    sha256sum -c huddle-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+    tar -xzf huddle-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+
+On macOS:
+
+    shasum -a 256 -c huddle-0.1.0-aarch64-apple-darwin.tar.gz.sha256
+    tar -xzf huddle-0.1.0-aarch64-apple-darwin.tar.gz
+
+The extracted directory contains one executable, `huddle`, plus `LICENSE`,
+`LICENSE-TRAINING-DATA`, `README.md`, `CHANGELOG.md`, `wolf-toolchain.toml`
+and `BUILD.json`. The build record identifies the source commit, compiler
+and target. No compiler or source checkout is needed to run it. From that
+directory:
+
+    ./huddle --version
+    ./huddle -k file             # compress, keeping file
+    ./huddle -t file.gz          # validate the member
+    ./huddle -d -c file.gz       # decompress to standard output
+
+Archives contain no `gzip`, `gunzip` or `zcat` executable or link, so putting
+an extracted directory on PATH does not replace those system commands.
+If you want those names, make your own links in a separate directory:
+
+    mkdir huddle-names
+    ln -s /absolute/path/to/huddle huddle-names/gzip
+    ln -s /absolute/path/to/huddle huddle-names/gunzip
+    ln -s /absolute/path/to/huddle huddle-names/zcat
+    ./huddle-names/gunzip -c file.gz
+
+Replace `/absolute/path/to/huddle` with the extracted executable's full
+path. Invoke these links by their path; do not put their directory ahead
+of system programs on PATH or overwrite the system commands. The same
+operations are available without links as `huddle`, `huddle -d` and
+`huddle -dc`. The documented differences and unsupported options above
+apply to every name.
+
 ## Building
 
     tools/fetch-toolchain        # the pinned wolf compiler, std and lupin
@@ -216,6 +259,17 @@ A source that fails two files in a row is asked last until it gives one
 again; one that answers that it has no such file has not failed. A file no
 source gives ends the step with `FETCH-FAILURE`, exit 75: a fetch failure,
 not a verdict.
+
+`ci/release-test.py --self-test` holds the program, package and changelog to
+one version, checks the single-executable archive configuration and the
+immutable workflow references, and exercises its negative controls.
+`ci/release-smoke-test.py` checks the clean archive verifier's failure
+paths. Both join the host gates. The release rehearsal builds and packs
+both archives, runs their standalone smoke without a product checkout or
+compiler, and compares exact roundtrip bytes with `tools/release-smoke`.
+Its temporary alias links are never added to an archive. The tag workflow
+runs the complete full gate before creating and checking a draft; it never
+publishes. The public smoke checks anonymous downloads after publication.
 
 ## Sources
 
