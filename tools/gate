@@ -4,8 +4,10 @@
 
 A leaf's own output is indented two spaces, except its `FAIL ` lines, which
 stay at column 0 so a record names every red row. Linux runs in the pinned
-oracle container and adds the leaves that need GNU gzip; macOS runs the rest.
-Both check the level table on the sweep's inputs (sweep-table), Linux with GNU
+oracle container and adds the full command oracle. macOS uses its local
+source-digest-checked GNU build for resource rows. Both gate release CPU/RSS
+and print native observations without resource verdicts. Both check the
+level table on the sweep's inputs (sweep-table), Linux with GNU
 gzip measured again. The full tier adds the 4 GiB memory rows on Linux. The
 sweep tier, dispatched by hand, ends the Linux gate with a fresh level sweep
 (sweep-observe), whose choice is an observation and not a verdict. The host
