@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Opaque GNU gzip 1.15 build for macOS and local Linux observations.
+
+Like boreutils' tools/fetch-oracle, build the digest-pinned source without
+inspecting it, staging privately and caching by the source pin. No system
+packages are installed. This is NOT Linux CI's package-closure-pinned oracle:
+that remains tools/fetch-oracle, with its separately pinned binary digest.
+Installed executable/script digests are recorded and rechecked on cache hits.
+Build logs and source are opaque: never print their contents on failure.
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import tempfile
+import tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PROGRAMS = ('gzip', 'gunzip', 'zcat')
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def check_archive(path, expected):
+    for _ in range(2):
+        if digest(path) != expected:
+            raise ValueError('GNU archive SHA-256 mismatch')
+
+
+def inputs(stage, pin):
+    return dict(source_sha256=pin['sha256'], version=pin['version'],
+                platform=platform.system(), machine=platform.machine(),
+                configure=['--prefix=' + str(stage.resolve())], cflags='-O2')
+
+
+def verify(stage, pin, identity):
+    if identity['inputs'] != inputs(stage, pin):
+        raise ValueError('local oracle build inputs differ from cache')
+    for name in PROGRAMS:
+        path = stage / 'bin' / name
+        if not path.is_file() or path.is_symlink() or digest(path) != identity['programs'][name]:
+            raise ValueError('local oracle installed bytes differ: ' + name)
+    line = subprocess.check_output([str(stage / 'bin/gzip'), '--version'], text=True).splitlines()[0]
+    if line != pin['version_line']:
+        raise ValueError('local oracle version mismatch: ' + line)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--verify', action='store_true')
+    args = parser.parse_args()
+    pin = tomllib.loads((ROOT / 'huddle-oracle.toml').read_text())['gzip']
+    base = ROOT / '.oracle-local'
+    stage = base / 'gzip'
+    stamp = base / 'identity.json'
+    if stamp.is_file():
+        identity = json.loads(stamp.read_text())
+        verify(stage, pin, identity)
+        print('PASS local-oracle cached version=%s sha256=%s' % (pin['version'], identity['programs']['gzip']))
+        return
+    if args.verify:
+        raise ValueError('local oracle is not staged')
+    if stage.exists():
+        raise ValueError('incomplete local oracle stage; keep it for diagnosis before retrying')
+    base.mkdir(exist_ok=True)
+    tmp = ROOT / 'target' / 'oracle-local-tmp'
+    tmp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp) as directory:
+        work = pathlib.Path(directory)
+        archive = work / 'gzip.tar.xz'
+        fetched = False
+        for url in (pin['url'], pin.get('mirror')):
+            if not url:
+                continue
+            result = subprocess.run(['curl','--fail','--location','--retry','3','--connect-timeout','20',
+                                     '--max-time','180',url,'-o',str(archive)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                fetched = True
+                break
+        if not fetched:
+            raise ValueError('could not fetch the pinned GNU archive')
+        check_archive(archive, pin['sha256'])
+        unseen = work / 'unseen'
+        build = work / 'build'
+        home = work / 'home'
+        for folder in (unseen, build, home):
+            folder.mkdir()
+        subprocess.run(['tar','-xJf',str(archive),'-C',str(unseen)],check=True)
+        env = dict(PATH=os.environ.get('PATH','/usr/bin:/bin'), HOME=str(home), TMPDIR=str(work),
+                   SHELL='/bin/sh', LC_ALL='C', TZ='UTC', CFLAGS='-O2', CC='cc')
+        commands = [('configure',[str(unseen / ('gzip-' + pin['version']) / 'configure'),
+                                   '--prefix=' + str(stage.resolve())]),
+                    ('make',['make','-j2']), ('stage',['make','install'])]
+        for name, command in commands:
+            print('START local-oracle-' + name, flush=True)
+            with (base / (name + '.opaque.log')).open('wb') as log:
+                result = subprocess.run(command,cwd=build,env=env,stdout=log,stderr=subprocess.STDOUT)
+            print('END local-oracle-%s exit=%d' % (name,result.returncode), flush=True)
+            if result.returncode:
+                raise ValueError('opaque local oracle %s failed; log retained, not displayed' % name)
+        identity = dict(inputs=inputs(stage,pin),
+                        compiler=subprocess.check_output(['cc','--version'],env=env,text=True).splitlines()[0],
+                        programs={name:digest(stage / 'bin' / name) for name in PROGRAMS})
+        verify(stage,pin,identity)
+        stamp.write_text(json.dumps(identity,sort_keys=True,indent=2)+'\n')
+    print('PASS local-oracle built version=%s sha256=%s' % (pin['version'],identity['programs']['gzip']))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError,ValueError,KeyError,subprocess.CalledProcessError) as error:
+        print('FAIL local-oracle: ' + str(error))
+        raise SystemExit(1)
