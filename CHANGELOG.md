@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 — 2026-12-12
 
 - Release resource gates on Linux and macOS: at most 12 times GNU gzip's
   CPU for decompression, 6 times for compression at levels 1, 6 and 9, and
