@@ -54,10 +54,12 @@ def main():
         raise ValueError('unknown planner arguments')
     path = os.environ.get('GITHUB_EVENT_PATH')
     payload = json.loads(pathlib.Path(path).read_text()) if path else {}
-    tier = select(os.environ.get('GITHUB_EVENT_NAME', ''), payload, os.environ.get('GITHUB_REF', ''),
-                  os.environ.get('REQUESTED_TIER', ''))
+    # The pinned release adapter binds EVENT to workflow_dispatch at a tag.
+    # Normal CI supplies the actual event; direct callers retain its old default.
+    event = os.environ.get('EVENT', os.environ.get('GITHUB_EVENT_NAME', ''))
+    tier = select(event, payload, os.environ.get('GITHUB_REF', ''), os.environ.get('REQUESTED_TIER', ''))
     values = legs(tier)
-    print('tiers: event=' + os.environ.get('GITHUB_EVENT_NAME', '') + ' ' + ' '.join(k + '=' + v for k, v in values.items()))
+    print('tiers: event=' + event + ' ' + ' '.join(k + '=' + v for k, v in values.items()))
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
             for key, value in values.items():

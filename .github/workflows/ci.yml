@@ -37,10 +37,15 @@ jobs:
         run: |
           python3 -I tools/speed-test.py
           python3 -I tools/oracle-local-test.py
+      - name: Test release version, packaging and clean archive checks
+        run: |
+          python3 -I ci/release-test.py --self-test
+          python3 -I ci/release-smoke-test.py
       - name: Select real execution legs
         id: plan
         env:
-          REQUESTED_TIER: ${{ inputs.tier }}
+          EVENT: ${{ github.event_name }}
+          REQUESTED_TIER: ${{ inputs.tier || 'full' }}
         run: python3 -I ci/tiers.py
   linux:
     needs: plan
