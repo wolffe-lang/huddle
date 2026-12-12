@@ -1,0 +1,231 @@
+# Generated from ci.yml by the pinned release-adapter; checked for drift.
+name: release gate
+on:
+  workflow_call:
+    outputs:
+      tested-sha:
+        description: Exact tag commit whose complete release gate succeeded
+        value: ${{ jobs.complete.outputs.tested-sha }}
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.identity.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: identity
+        name: exact stable tag commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_TYPE" = tag
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+  plan:
+    needs: verify
+    runs-on: ubuntu-24.04
+    outputs:
+      tier: ${{ steps.plan.outputs.tier }}
+      macos: ${{ steps.plan.outputs.macos }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Test tier selection and verdicts
+        run: python3 -I ci/tiers-test.py
+      - name: Test the oracle inputs' fetch and the offline image
+        run: python3 -I ci/oracle-inputs-test.py
+      - name: Test the resource rows and local oracle cache
+        run: |
+          python3 -I tools/speed-test.py
+          python3 -I tools/oracle-local-test.py
+      - name: Test release version, packaging and clean archive checks
+        run: |
+          python3 -I ci/release-test.py --self-test
+          python3 -I ci/release-smoke-test.py
+      - name: Select real execution legs
+        id: plan
+        env:
+          EVENT: workflow_dispatch
+          REQUESTED_TIER: ${{ inputs.tier || 'full' }}
+        run: python3 -I ci/tiers.py
+  linux:
+    needs: plan
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .wolf-bin
+            .oracle/gzip
+            .oracle/identity.json
+          key: huddle-linux-${{ hashFiles('wolf-toolchain.toml', 'huddle-oracle.toml', 'ci/oracle.Containerfile', 'ci/oracle-inputs.lock', 'tools/fetch-oracle', 'tools/fetch-toolchain') }}
+      - name: Restore the oracle image
+        id: image-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/oracle-image
+          key: huddle-oracle-image-${{ hashFiles('ci/oracle.Containerfile', 'ci/oracle-inputs.lock', 'ci/oracle-image') }}
+      - name: Restore the oracle inputs
+        id: inputs-cache
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ci/inputs
+          key: huddle-oracle-inputs-${{ hashFiles('ci/oracle-inputs.lock') }}
+      - name: Fetch the oracle inputs by digest (package fetch)
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        timeout-minutes: 35
+        run: python3 -I ci/oracle-inputs fetch --lock ci/oracle-inputs.lock --set oracle --out ci/inputs
+      - name: Save the oracle inputs for later runs
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' && steps.inputs-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ci/inputs
+          key: ${{ steps.inputs-cache.outputs.cache-primary-key }}
+      - name: Restore or build the oracle image (no network)
+        id: image
+        timeout-minutes: 15
+        run: python3 -I ci/oracle-image --cache "$RUNNER_TEMP/oracle-image"
+      - name: Save the oracle image for later runs
+        if: ${{ steps.image-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/oracle-image
+          key: ${{ steps.image-cache.outputs.cache-primary-key }}
+      - name: Create the output directories the runner owns
+        run: mkdir -p target/home target/tmp target/probe
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .sweep
+          key: huddle-sweep-archive-${{ hashFiles('tools/sweep-inputs.json') }}
+      - name: Fetch the sweep's archive by digest (read, never run)
+        run: python3 -I tools/sweep stage
+      - name: Stage the verified compiler and the signed oracle
+        run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle /bin/sh -ec 'umask 022; python3 -I tools/fetch-toolchain; python3 -I tools/fetch-oracle'
+      - name: Execute every Linux gate leaf
+        env:
+          TIER: ${{ needs.plan.outputs.tier }}
+        run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/gate --host linux --tier "$TIER" 2>&1 | tee target/gate-linux.log
+      - name: Execute the root-owner rows as root
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/root-owner"
+          docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user 0 -e HOME=/scratch/home -e TMPDIR=/scratch/tmp -e HUDDLE_ORACLE_WORK=/scratch/oracle -v "$PWD:/work:ro" -v "$RUNNER_TEMP/root-owner:/scratch:rw" -w /work huddle-oracle /bin/sh -ec 'mkdir -p /scratch/home /scratch/tmp; python3 -I tools/gate --host linux-root' 2>&1 | tee target/gate-linux-root.log
+      - name: Show the size totals, speed ratios and memory peaks measured here
+        if: ${{ !cancelled() }}
+        run: grep -E '^ *(SIZE|RATIO|SWEEP|TABLE|OBSERVE) |memory-4g' target/gate-linux.log || echo 'the gate log holds no measurements'
+      - name: Probe GNU gzip 1.15 (observations of the oracle, not a verdict)
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: docker run --rm --cpus=2 --memory=6g --memory-swap=6g --user "$(id -u):$(id -g)" -e HOME=/work/target/home -e TMPDIR=/work/target/tmp -v "$PWD:/work" -w /work huddle-oracle python3 -I tools/probe --out target/probe
+      - name: Retain the gate's evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-evidence
+          if-no-files-found: warn
+          path: |
+            target/gate-linux.log
+            target/gate-linux-root.log
+            .oracle/identity.json
+            target/sweep/record.jsonl
+      - name: Retain the oracle probe's observations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oracle-probe-linux
+          if-no-files-found: warn
+          path: target/probe/results.jsonl
+  macos:
+    needs: plan
+    if: ${{ needs.plan.outputs.macos == 'true' }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .wolf-bin
+          key: huddle-macos-${{ runner.arch }}-${{ hashFiles('wolf-toolchain.toml', 'tools/fetch-toolchain') }}
+      - name: Stage the complete pinned toolchain
+        run: python3 -I tools/fetch-toolchain
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .sweep
+          key: huddle-sweep-archive-${{ hashFiles('tools/sweep-inputs.json') }}
+      - name: Fetch the sweep's archive by digest (read, never run)
+        run: python3 -I tools/sweep stage
+      - name: Cache the digest-pinned local GNU oracle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .oracle-local/gzip
+            .oracle-local/identity.json
+          key: huddle-local-oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('huddle-oracle.toml', 'tools/fetch-local-oracle') }}
+      - name: Build or verify the local GNU oracle without reading its source
+        run: python3 -I tools/fetch-local-oracle
+      - name: Execute every macOS gate leaf
+        env:
+          TIER: ${{ needs.plan.outputs.tier }}
+        run: mkdir -p target && python3 -I tools/gate --host macos --tier "$TIER" 2>&1 | tee target/gate-macos.log
+      - name: Retain the gate's evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-evidence
+          if-no-files-found: warn
+          path: |
+            target/gate-macos.log
+            .oracle-local/identity.json
+  tier:
+    name: tier ${{ needs.plan.outputs.tier || 'unplanned' }}
+    needs: [plan, linux, macos]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require success for every selected execution leg
+        env:
+          PLANNED_TIER: ${{ needs.plan.outputs.tier }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 -I ci/tiers.py verdict
+  complete:
+    needs: [verify, tier]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.tier.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tested-sha: ${{ needs.verify.outputs.sha }}
+    steps:
+      - name: complete release profile
+        run: echo 'PROFILE-complete full'
