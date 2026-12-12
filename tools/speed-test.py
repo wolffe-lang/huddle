@@ -89,6 +89,24 @@ class Bounds(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.measure(cpu, peaks)
 
+    def test_both_host_gates_measure_release_and_report_native(self):
+        gate = runpy.run_path(str(ROOT / 'tools/gate'))
+        for host in ('linux', 'macos'):
+            with self.subTest(host=host):
+                leaves = dict(gate['leaves'](host, 'full'))
+                release = leaves['resource-release']
+                native = leaves['resource-native-report']
+                self.assertIn('target/release/huddle', release)
+                self.assertNotIn('--report-only', release)
+                self.assertIn('target/native/huddle', native)
+                self.assertIn('--report-only', native)
+                self.assertIn('resource-self-test', leaves)
+                if host == 'linux':
+                    self.assertNotIn('.oracle-local/gzip/bin/gzip', release)
+                else:
+                    self.assertIn('.oracle-local/gzip/bin/gzip', release)
+                    self.assertIn('local-oracle-pin', leaves)
+
     def test_peak_units(self):
         parse = self.module['parse_peak']
         self.assertEqual(parse(b'3145728 maximum resident set size\n', 'darwin'), 3072)
