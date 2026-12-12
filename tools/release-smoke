@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Rehearse exact byte roundtrips with only an unpacked release executable.
+
+This verifier is carried separately by the rehearsal, not shipped in the product
+archive. Optional system-command names exist only as links in its scratch tree.
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def run_product(argv, cwd, env):
+    return subprocess.run(argv, cwd=cwd, env=env, check=True, timeout=60,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+
+def exercise(directory, scratch, runner=run_product):
+    executable = directory / 'huddle'
+    original = (directory / 'LICENSE-TRAINING-DATA').read_bytes()
+    home = scratch / 'home'
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN', 'GZIP', 'POSIXLY_CORRECT')}
+    env.update(HOME=str(home), SHELL='/bin/sh', LC_ALL='C')
+    fixture = scratch / 'input.txt'
+    fixture.write_bytes(original)
+    member = scratch / 'input.txt.gz'
+
+    def run(binary, *args):
+        return runner([str(binary), *(str(arg) for arg in args)], cwd=home, env=env)
+
+    run(executable, '-n', '-k', fixture)
+    require(member.is_file() and member.stat().st_size > 0, 'compressed member missing')
+    require(fixture.is_file() and fixture.read_bytes() == original, 'compression kept the input')
+    run(executable, '-t', member)
+    require(run(executable, '-d', '-c', member) == original, 'huddle stdout roundtrip')
+    fixture.unlink()
+    run(executable, '-d', '-k', member)
+    require(fixture.is_file(), 'in-place decompression output missing')
+    require(fixture.read_bytes() == original, 'in-place decompression bytes')
+    require(member.is_file(), 'decompression kept the member')
+    print('PASS release-roundtrip stdout=exact in-place=exact keep=yes')
+
+    names = scratch / 'names'
+    names.mkdir()
+    for name in ('gzip', 'gunzip', 'zcat'):
+        (names / name).symlink_to(executable)
+    alias_member = scratch / 'alias.gz'
+    output = run(names / 'gzip', '-n', '-c', fixture)
+    require(bool(output), 'alias compression output')
+    alias_member.write_bytes(output)
+    require(run(names / 'gunzip', '-c', alias_member) == original, 'gunzip stdout roundtrip')
+    require(run(names / 'zcat', alias_member) == original, 'zcat stdout roundtrip')
+    print('PASS release-alias-roundtrip scratch-links-only=yes gunzip=exact zcat=exact')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=pathlib.Path, required=True)
+    parser.add_argument('--infrastructure', type=pathlib.Path, required=True)
+    parser.add_argument('--artifacts', type=pathlib.Path, required=True)
+    parser.add_argument('--tag', required=True)
+    parser.add_argument('--host', choices=('x86_64-unknown-linux-gnu', 'aarch64-apple-darwin'), required=True)
+    parser.add_argument('--expect-sha', required=True)
+    args = parser.parse_args()
+    require(re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', args.tag), 'stable tag required')
+    require(re.fullmatch(r'[0-9a-f]{40}', args.expect_sha), 'full source commit required')
+    helper = runpy.run_path(str(args.infrastructure.resolve()))
+    helper['host_check'](args.host, False)
+    root = args.root.resolve()
+    target = root / 'target'
+    target.mkdir(parents=True, exist_ok=True)
+    version = args.tag[1:]
+    top = 'huddle-%s-%s' % (version, args.host)
+    with tempfile.TemporaryDirectory(prefix='exact-smoke-', dir=target) as tmp:
+        scratch = pathlib.Path(tmp)
+        directory = helper['verified_unpack'](args.artifacts.resolve() / (top + '.tar.gz'), scratch, top)
+        expected = {'huddle', 'LICENSE', 'LICENSE-TRAINING-DATA', 'README.md', 'CHANGELOG.md',
+                    'wolf-toolchain.toml', 'BUILD.json'}
+        require({p.name for p in directory.iterdir()} == expected, 'archive file set differs')
+        require(all(p.is_file() and not p.is_symlink() for p in directory.iterdir()), 'regular archive files required')
+        executables = {p.name for p in directory.iterdir() if p.stat().st_mode & 0o111}
+        require(executables == {'huddle'}, 'archive must ship only one executable, huddle')
+        record = json.loads((directory / 'BUILD.json').read_text())
+        require(record['source_commit'] == args.expect_sha and record['name'] == 'huddle'
+                and record['version'] == version and record['host'] == args.host, 'archive identity differs')
+        work = scratch / 'work'
+        work.mkdir()
+        exercise(directory, work)
+    print('PASS release-exact-smoke ' + args.host)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        print('FAIL release-exact-smoke: command exited %s: %r' % (error.returncode, error.cmd), file=sys.stderr)
+        if error.stderr:
+            print(error.stderr.decode('utf-8', 'replace'), file=sys.stderr)
+        raise SystemExit(1)
+    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
+        print('FAIL release-exact-smoke: ' + str(error), file=sys.stderr)
+        raise SystemExit(1)
