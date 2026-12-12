@@ -1,0 +1,7 @@
+// The command reads arguments, the environment and files through wolf-std.
+pkg {
+    name: "huddle",
+    version: "0.1.0",
+    edition: "1",
+    capabilities: [env, fs],
+}
