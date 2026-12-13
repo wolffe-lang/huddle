@@ -51,7 +51,7 @@ pub fn crc32_update(mut c: Crc32, data: List[byte], from: int, to: int) {
     // CRC is linear. Fold the register, low byte first, into the first
     // four bytes; each byte contributes its remainder advanced over all
     // the following bytes of this group. No aligned word loads required.
-    while to - i >= 8 {
+    while to - i >= 8 && c.table.len == 256 {
         let a = c.table[1792 + ((r ^ data[i] as int) & 255)] ^
             c.table[1536 + ((r >> 8 ^ data[i + 1] as int) & 255)] ^
             c.table[1280 + ((r >> 16 ^ data[i + 2] as int) & 255)] ^
