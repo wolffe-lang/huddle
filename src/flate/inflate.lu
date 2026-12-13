@@ -11,6 +11,8 @@ pub error InflateErrors = {truncated, invalid, io}
 struct Tree {
     counts: List[int],
     symbols: List[int],
+    root: List[int],
+    look: int,
 }
 
 fn zeros(n: int) -> List[int] {
@@ -24,9 +26,10 @@ fn zeros(n: int) -> List[int] {
 // empty distance alphabet; the code-length alphabet must be complete.
 fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {
     var counts = zeros(16)
-    var used = 0
+    var used = 0, longest = 0
     for n in lengths {
         if n < 0 || n > 15 { return invalid }
+        if n > longest { longest = n }
         if n != 0 {
             counts[n] += 1
             used += 1
@@ -52,7 +55,49 @@ fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {
             next[n] += 1
         }
     }
-    Tree { counts: counts, symbols: symbols }
+    let limit = if alphabet == 1 then 9 else 6
+    let look = if longest < limit then longest else limit
+    var root = List[int]()
+    if alphabet != 0 && used > 1 { root = prefixes(counts, symbols, look) }
+    Tree { counts: counts, symbols: symbols, root: root, look: look }
+}
+
+// Enumerate canonical codes in the same order as symbol. The first bit
+// read is the high bit of a code but the low bit of the lookup key.
+// Repeat short codes for all suffixes. Zero means the code is longer.
+fn prefixes(counts: List[int], symbols: List[int], width: int) -> List[int] {
+    var root = zeros(1 << width)
+    var code = 0, offset = 0
+    for n in 1..width + 1 {
+        for _ in 0..counts[n] {
+            var key = 0
+            for b in 0..n { key = key * 2 + (code >> b & 1) }
+            let entry = symbols[offset] * 16 + n
+            while key < root.len {
+                root[key] = entry
+                key += 1 << n
+            }
+            code += 1
+            offset += 1
+        }
+        code *= 2
+    }
+    root
+}
+
+// Two buffered bytes give at least nine bits, even at bit seven. A hit
+// therefore also meets the member reader's lookahead requirement. Never
+// refill here: on a miss leave both cursors to the original reader.
+fn prefix(mut r: Input, root: List[int]) -> int {
+    if r.pos + 1 >= r.buf.len || root.len == 0 { return -1 }
+    let pair = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
+    let key = pair >> r.bit & (root.len - 1)
+    let entry = root[key]
+    if entry == 0 { return -1 }
+    let end = r.bit + (entry & 15)
+    r.pos += end >> 3
+    r.bit = end & 7
+    entry >> 4
 }
 
 fn symbol(mut r: Input, t: Tree) -> int ! InflateErrors {
@@ -175,19 +220,6 @@ fn distance_base(code: int) -> int {
     (2 + code % 2) * (1 << distance_extra(code)) + 1
 }
 
-// The longest code in a tree, 0 for none.
-fn longest_code(t: Tree) -> int {
-    var n = 0
-    for i in 0..t.counts.len {
-        if t.counts[i] > 0 { n = i }
-    }
-    n
-}
-
-fn smaller(a: int, b: int) -> int {
-    if a < b then a else b
-}
-
 // With lookahead (a gzip member's reader asks for it), a symbol is decoded
 // only while the input holds the bits GNU gzip looks at before decoding one:
 // 7 in a fixed block, else the longest code up to 9, and for a distance 5,
@@ -195,11 +227,13 @@ fn smaller(a: int, b: int) -> int {
 // GNU gzip's does before its unexpected end.
 fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> () ! InflateErrors {
     let bases = length_base()
-    let look = if fixed then 7 else smaller(9, longest_code(lt))
-    let dlook = if fixed then 5 else smaller(6, longest_code(dt))
+    let look = if fixed then 7 else lt.look
     loop {
-        if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
-        let s = if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?
+        var s = prefix(mut r, lt.root)
+        if s < 0 {
+            if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
+            s = if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?
+        }
         if s < 256 {
             put(mut o, s as byte)?
         } else if s == 256 {
@@ -208,8 +242,11 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
             if s > 285 { return invalid }
             let li = s - 257
             let length = bases[li] + read_bits(mut r, length_extra(li))?
-            if r.lookahead && !input_has_bits(mut r, dlook)? { return truncated }
-            let dc = if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?
+            var dc = prefix(mut r, dt.root)
+            if dc < 0 {
+                if r.lookahead && !input_has_bits(mut r, dt.look)? { return truncated }
+                dc = if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?
+            }
             if dc > 29 { return invalid }
             let distance = distance_base(dc) + read_bits(mut r, distance_extra(dc))?
             if distance > o.made || distance > 32768 { return invalid }
@@ -221,6 +258,8 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
 /// Decode one raw deflate stream from r into o, stopping after its last
 /// block; the bits after it stay in r (align, then read_byte, for a trailer).
 pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
+    var fixed_lit = Tree { counts: List[int](), symbols: List[int](), root: List[int](), look: 0 }
+    var fixed_dist = Tree { counts: List[int](), symbols: List[int](), root: List[int](), look: 0 }
     loop {
         let last = read_bits(mut r, 1)?
         let kind = read_bits(mut r, 2)?
@@ -233,10 +272,22 @@ pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
         } else if kind == 3 {
             return invalid
         } else {
+            // Build the fixed tables once, on first use, outside the
+            // per-block region. Include reserved symbols in code order.
+            if kind == 1 && fixed_lit.root.len == 0 {
+                var lit = zeros(288)
+                for i in 0..144 { lit[i] = 8 }
+                for i in 144..256 { lit[i] = 9 }
+                for i in 256..280 { lit[i] = 7 }
+                for i in 280..288 { lit[i] = 8 }
+                var dist = zeros(32)
+                for i in 0..32 { dist[i] = 5 }
+                fixed_lit = tree(lit, 1) else |_| { return invalid }
+                fixed_dist = tree(dist, 2) else |_| { return invalid }
+            }
             region block_tables {
                 if kind == 1 {
-                    let none = Tree { counts: List[int](), symbols: List[int]() }
-                    compressed(mut r, mut o, none, none, true)?
+                    compressed(mut r, mut o, fixed_lit, fixed_dist, true)?
                 } else {
                     let (lt, dt) = dynamic(mut r)?
                     compressed(mut r, mut o, lt, dt, false)?
