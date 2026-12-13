@@ -1315,6 +1315,44 @@ def member_cases():
     return out
 
 
+def window_cases():
+    """Fixed matches overlap their own output, cross the 32 KiB ring and
+    split at a 64 KiB flush. At distance 32768 source and destination have
+    the same ring index. Force the exact distances rather than asking a
+    compressor to choose them."""
+    cases = []
+    members = []
+    for distance, symbol, seed in [(1, 0, b'x'), (2, 1, b'ab'),
+                                   (32768, 29, random.Random(7).randbytes(32768))]:
+        # Non-final stored seed, then a final fixed block (RFC 1951 3.2).
+        start = b'\0' + struct.pack('<HH', distance, 65535 - distance) + seed
+        bits = Bits()
+        bits.put(3, 3)
+        cuts = set()
+        for i in range(400):
+            bits.fixed(285)  # 258 bytes
+            bits.huff(symbol, 5)
+            if symbol == 29:
+                bits.put(8191, 13)
+            made = distance + (i + 1) * 258
+            if made % 32768 < 258:
+                cuts.update((len(bits.out) - 1, len(bits.out), len(bits.out) + 1))
+        bits.fixed(256)
+        plain = (seed * ((made + distance - 1) // distance))[:made]
+        member = framed(plain, start + bits.done())
+        members.append(member)
+        name = 'window-d%d' % distance
+        cases.append(Case(name, ['gzip', '-dc'], stdin=member))
+        for offset in sorted(cuts):
+            cut = len(header()) + len(start) + offset
+            cases.append(Case('%s-cut-%d' % (name, cut), ['gzip', '-dc'], stdin=member[:cut]))
+    joined = b''.join(members)
+    cases.append(Case('window-multiple', ['gzip', '-dc'], stdin=joined))
+    for missing in range(1, 12):
+        cases.append(Case('window-multiple-cut-%d' % missing, ['gzip', '-dc'], stdin=joined[:-missing]))
+    return cases
+
+
 def damage_cases():
     """bad-*: damaged members (2.8): every header and trailer refusal, crafted
     invalid blocks, every truncation of a small member and of a second
@@ -1810,7 +1848,7 @@ def all_cases():
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
             tty_cases() + status_cases() + notyet_cases() + blocked_cases() + member_cases() + damage_cases() +
             listing_cases() + verbose_cases() + test_cases() + quoted_cases() + walk_cases() + zip_cases() +
-            divergence_cases() + signal_rows())
+            divergence_cases() + window_cases() + signal_rows())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
