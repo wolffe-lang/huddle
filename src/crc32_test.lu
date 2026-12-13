@@ -8,6 +8,30 @@ fn text(s: str) -> List[byte] {
     s.bytes()
 }
 
+// Compare every prefix, including all tails and a split that changes its
+// alignment, against the bit recurrence rather than the code under test.
+fn prefixes() {
+    var data = List[byte]()
+    for i in 0..4097 { (mut data).push(((i * 97 + i / 7) & 255) as byte) }
+    var r = 0xFFFFFFFF
+    for n in 0..4097 {
+        if n > 0 {
+            r = r ^ data[n] as int
+            for _ in 0..8 { r = if r & 1 == 1 then 0xEDB88320 ^ r >> 1 else r >> 1 }
+        }
+        region prefix {
+            var whole = flate.crc32_start()
+            flate.crc32_update(mut whole, data, 1, n + 1)
+            assert(flate.crc32_value(whole) == (r ^ 0xFFFFFFFF))
+            var split = flate.crc32_start()
+            let cut = 1 + n / 3
+            flate.crc32_update(mut split, data, 1, cut)
+            flate.crc32_update(mut split, data, cut, n + 1)
+            assert(flate.crc32_value(split) == flate.crc32_value(whole))
+        }
+    }
+}
+
 fn main() {
     assert(flate.crc32(List[byte]()) == 0)
     print("PASS crc32-empty")
@@ -38,4 +62,6 @@ fn main() {
     for v in 0..256 { (mut high).push(v as byte) }
     assert(flate.crc32(high) == 688229491)
     print("PASS crc32-high-bytes")
+    prefixes()
+    print("PASS crc32-prefixes")
 }
