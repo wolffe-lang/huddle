@@ -190,6 +190,14 @@ records and checks its installed binary digest. The hosted job caches that
 stage by the source pin and build recipe; it is not the Linux container's
 separately pinned build.
 
+`tools/prefix-work` counts Huffman lookups and single-bit reads in a
+separate build. Inflate can resolve a short code from two buffered bytes
+without another read. Long codes and chunk boundaries still use the bit
+reader. The probe checks the decoded bytes and the exact position left for
+the trailer at every chunk size. The command oracle's `prefix-` cases
+compare every cut of four small members with GNU gzip, including a pair
+of 15-bit codes and a one-symbol tree with no distances.
+
 `tools/output-work` builds a separate copy of the codec with counters.
 It checks that a match does not call the literal writer for each byte and
 that CRC-32 processes groups of eight bytes before the tail. The unit tests
