@@ -91,7 +91,7 @@ fn prefixes(counts: List[int], symbols: List[int], width: int) -> List[int] {
 fn prefix(mut r: Input, root: List[int]) -> int {
     if r.pos + 1 >= r.buf.len || root.len == 0 { return -1 }
     let pair = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
-    let key = pair >> r.bit & (root.len - 1)
+    let key = pair >> r.bit & root.len - 1
     let entry = root[key]
     if entry == 0 { return -1 }
     let end = r.bit + (entry & 15)
