@@ -1340,6 +1340,9 @@ def window_cases():
         bits.fixed(256)
         plain = (seed * ((made + distance - 1) // distance))[:made]
         member = framed(plain, start + bits.done())
+        # A broken generator must not pass just because both readers fail.
+        if zlib.decompress(member, 31) != plain:
+            raise ValueError('incorrect fixed-match fixture')
         members.append(member)
         name = 'window-d%d' % distance
         cases.append(Case(name, ['gzip', '-dc'], stdin=member))
