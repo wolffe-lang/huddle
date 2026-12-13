@@ -1315,6 +1315,73 @@ def member_cases():
     return out
 
 
+def prefix_streams():
+    """Raw stream, final bit offset and plain bytes. Share exact symbol
+    choices with the work probe. In dynamic blocks spell each length as a
+    four-bit code (the complete alphabet 0..15, no repeats)."""
+    def dynamic(lit, dist):
+        bits = Bits()
+        bits.put(5, 3)
+        bits.put(len(lit) - 257, 5)
+        bits.put(len(dist) - 1, 5)
+        bits.put(15, 4)
+        for symbol in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]:
+            bits.put(4 if symbol < 16 else 0, 3)
+        for width in lit + dist:
+            bits.huff(width, 4)
+        return bits
+
+    bits = Bits()
+    bits.put(3, 3)
+    for _ in range(16):
+        bits.fixed(65)
+        bits.fixed(200)
+        bits.fixed(257)
+        bits.huff(1, 5)
+    bits.fixed(256)
+    yield 'fixed', bits.done(), bits.count, bytes([65, 200, 65, 200, 65]) * 16
+
+    lit = [0] * 258
+    lit[65] = lit[66] = lit[256] = lit[257] = 2
+    bits = dynamic(lit, [1, 1])
+    for _ in range(16):
+        for code in (0, 1, 3):  # A, B, length 3
+            bits.huff(code, 2)
+        bits.huff(1, 1)  # distance 2
+    bits.huff(2, 2)
+    yield 'dynamic', bits.done(), bits.count, b'ABABA' * 16
+
+    # The last two leaves of each comb use all 15 bits. Emit 129 zeros
+    # so distance symbol 14 (base 129) has a valid source.
+    comb = list(range(1, 15))
+    bits = dynamic(comb + [0] * 242 + [15, 15], comb + [15, 15])
+    bits.put(0, 129)
+    bits.huff(32767, 15)  # length 3
+    bits.huff(32766, 15)  # distance 129
+    bits.put(0, 6)
+    bits.huff(32766, 15)  # end
+    yield 'long', bits.done(), bits.count, bytes(132)
+
+    bits = dynamic([0] * 256 + [1], [0])
+    bits.huff(0, 1)
+    yield 'single', bits.done(), bits.count, b''
+
+
+def prefix_cases():
+    cases = []
+    joined = b''
+    for name, raw, _, plain in prefix_streams():
+        member = framed(plain, raw)
+        if zlib.decompress(member, 31) != plain:
+            raise ValueError('incorrect prefix fixture: ' + name)
+        joined += member
+        # Compare status, diagnostics and every byte surviving each cut.
+        for cut in range(len(member) + 1):
+            cases.append(Case('prefix-%s-%d' % (name, cut), ['gzip', '-dc'], stdin=member[:cut]))
+    cases.append(Case('prefix-joined', ['gzip', '-dc'], stdin=joined))
+    return cases
+
+
 def window_cases():
     """Fixed matches overlap their own output, cross the 32 KiB ring and
     split at a 64 KiB flush. At distance 32768 source and destination have
@@ -1851,7 +1918,7 @@ def all_cases():
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
             tty_cases() + status_cases() + notyet_cases() + blocked_cases() + member_cases() + damage_cases() +
             listing_cases() + verbose_cases() + test_cases() + quoted_cases() + walk_cases() + zip_cases() +
-            divergence_cases() + window_cases() + signal_rows())
+            divergence_cases() + window_cases() + prefix_cases() + signal_rows())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
