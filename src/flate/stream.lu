@@ -257,30 +257,14 @@ pub fn put(mut o: Output, b: byte) -> () ! {io} {
     if o.buf.len >= 65536 { output_flush(mut o)? }
 }
 
-fn match_span(mut window: List[byte], mut buf: List[byte], start: int, distance: int, n: int) {
-    let from = start + 32768 - distance
-    for i in 0..n {
-        let b = window[from + i & 32767]
-        window[start + i & 32767] = b
-        (mut buf).push(b)
-    }
-}
-
 /// Make length bytes again from distance bytes back; the caller has checked
 /// the distance against what was made.
 pub fn put_back(mut o: Output, distance: int, length: int) -> () ! {io} {
-    var left = length
-    while left > 0 {
-        // Commit one span at a time, splitting only where put would flush.
-        // Copy forward: an overlapping match reads bytes it just wrote.
-        let room = 65536 - o.buf.len
-        let n = if left < room then left else room
-        let start = o.wpos
-        match_span(mut o.window, mut o.buf, start, distance, n)
-        o.wpos = start + n & 32767
-        o.made += n
-        left -= n
-        if n == room { output_flush(mut o)? }
+    var from = o.wpos - distance + 32768 & 32767
+    for _ in 0..length {
+        let b = o.window[from]
+        put(mut o, b)?
+        from = from + 1 & 32767
     }
 }
 
