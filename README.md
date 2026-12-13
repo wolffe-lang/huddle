@@ -190,6 +190,13 @@ records and checks its installed binary digest. The hosted job caches that
 stage by the source pin and build recipe; it is not the Linux container's
 separately pinned build.
 
+`tools/output-work` builds a separate copy of the codec with counters.
+It checks that a match does not call the literal writer for each byte and
+that CRC-32 processes groups of eight bytes before the tail. The unit tests
+compare every length from 0 to 4096 with the bit-by-bit CRC. The command
+oracle's `window-` cases compare matches at distances 1, 2 and 32768 with
+GNU gzip, including cuts near a window wrap or output flush.
+
 `tools/speed` compares release huddle with GNU gzip on fixed, digest-checked
 fixtures: `-dc` of a 77,359,205-byte corpus and `-1 -c`, `-6 -c`, `-9 -c`
 of a 15,383,022-byte corpus. Release CPU is bounded at 12 times GNU's for
