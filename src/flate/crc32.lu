@@ -26,6 +26,18 @@ fn table() -> List[int] {
     t
 }
 
+// Slice k holds the remainder of a byte followed by k zero bytes.
+// Advance the previous slice by one zero with the ordinary byte table.
+// Headers fed one byte at a time need only the original 256 entries.
+fn slices(mut t: List[int]) {
+    (mut t).reserve(2048)
+    for i in 0..1792 {
+        let r = t[i]
+        let next = t[r & 255] ^ r >> 8
+        (mut t).push(next)
+    }
+}
+
 /// A CRC-32 over no bytes yet.
 pub fn crc32_start() -> Crc32 {
     Crc32 { table: table(), register: 0xFFFFFFFF }
@@ -34,8 +46,26 @@ pub fn crc32_start() -> Crc32 {
 /// Feed data[from..to] to c.
 pub fn crc32_update(mut c: Crc32, data: List[byte], from: int, to: int) {
     var r = c.register
-    for i in from..to {
+    var i = from
+    if to - i >= 8 && c.table.len == 256 { slices(mut c.table) }
+    // CRC is linear. Fold the register, low byte first, into the first
+    // four bytes; each byte contributes its remainder advanced over all
+    // the following bytes of this group. No aligned word loads required.
+    while to - i >= 8 {
+        let a = c.table[1792 + ((r ^ data[i] as int) & 255)] ^
+            c.table[1536 + ((r >> 8 ^ data[i + 1] as int) & 255)] ^
+            c.table[1280 + ((r >> 16 ^ data[i + 2] as int) & 255)] ^
+            c.table[1024 + (r >> 24 ^ data[i + 3] as int)]
+        let b = c.table[768 + data[i + 4] as int] ^
+            c.table[512 + data[i + 5] as int] ^
+            c.table[256 + data[i + 6] as int] ^
+            c.table[data[i + 7] as int]
+        r = a ^ b
+        i += 8
+    }
+    while i < to {
         r = c.table[(r ^ data[i] as int) & 255] ^ r >> 8
+        i += 1
     }
     c.register = r
 }
