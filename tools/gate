@@ -40,7 +40,8 @@ def leaves(host, tier):
              ('vendor-den', PY + ['tools/check-vendor']),
              ('command-build', ['tools/build', '--all']),
              ('unit-native', PY + ['tools/check-test']),
-             ('output-work', PY + ['tools/output-work'])]
+             ('output-work', PY + ['tools/output-work']),
+             ('inflate-root-prefix-work', PY + ['tools/prefix-work'])]
     if host == 'macos':
         steps += [('local-oracle-pin', PY + ['tools/fetch-local-oracle', '--verify']),
                   ('sweep-table', PY + ['tools/sweep', 'check', '--bin', 'target/release/huddle'])]

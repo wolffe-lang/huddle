@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Count data-symbol work in a disposable build, not the command binary."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PROBE = '''//! member: false
+use flate
+
+fn check(name: str, data: List[byte], end: int, want: List[byte], chunk: int, look: bool) {
+    var r = flate.input_bytes(data, chunk)
+    r.lookahead = look
+    var o = flate.output_bytes()
+    flate.inflate(mut r, mut o) else |_| { assert(false); return }
+    assert(flate.input_consumed(r) == data.len - 2 && r.bit == end)
+    if !look && chunk == 1 { assert(r.taken == data.len - 2) }
+    flate.align(mut r)
+    for b in [42, 238] {
+        let next = flate.read_byte(mut r) else |_| { assert(false); return }
+        assert(next == b)
+    }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.collected.len == want.len)
+    for i in 0..want.len { assert(o.collected[i] == want[i]) }
+    if chunk == data.len && look || chunk == 1 && !look {
+        print("{name} {chunk} {r.peeks} {r.hits} {r.slow} {r.bits}")
+    }
+}
+
+fn splits(name: str, data: List[byte], end: int, want: List[byte]) {
+    for chunk in 1..data.len + 1 {
+        region trial {
+            check(name, data, end, want, chunk, false)
+            check(name, data, end, want, chunk, true)
+        }
+    }
+}
+'''
+
+
+def insert(text, anchor, extra):
+    if text.count(anchor) != 1:
+        raise ValueError('counter insertion point changed: ' + anchor)
+    return text.replace(anchor, anchor + extra)
+
+
+def instrument(work):
+    flate = work / 'flate'
+    flate.mkdir()
+    src = ROOT / 'src/flate'
+    shutil.copyfile(src / 'crc32.lu', flate / 'crc32.lu')
+    stream = (src / 'stream.lu').read_text()
+    fields = ['peeks', 'hits', 'slow', 'bits']
+    stream = insert(stream, 'pub struct Input {', ''.join('\n    ' + f + ': int,' for f in fields))
+    stream = insert(stream, '    Input {', ''.join('\n        ' + f + ': 0,' for f in fields))
+    stream = insert(stream, 'pub fn read_bit(mut r: Input) -> int ! ReadErrors {', '\n    r.bits += 1')
+    (flate / 'stream.lu').write_text(stream)
+    inflate = (src / 'inflate.lu').read_text()
+    for fn in ('symbol', 'fixed_symbol', 'fixed_distance'):
+        at = inflate.index('fn ' + fn + '(')
+        inflate = insert(inflate, inflate[at:inflate.index('\n', at)], '\n    r.slow += 1')
+    # Exclude the code-length alphabet, which is not on the data path.
+    inflate = insert(inflate, '    let bases = length_base()', '\n    r.slow = 0\n    r.bits = 0')
+    if 'fn prefix(' in inflate:
+        inflate = insert(inflate, '    let entry = root[key]', '\n    r.peeks += 1')
+        inflate = insert(inflate, '    r.bit = end & 7', '\n    r.hits += 1')
+    (flate / 'inflate.lu').write_text(inflate)
+
+
+def literal(data):
+    if not data:
+        return 'List[byte]()'
+    return '[' + ', '.join('%d as byte' % b for b in data) + ']'
+
+
+def probe(release):
+    streams = runpy.run_path(str(ROOT / 'tools/oracle'))['prefix_streams']
+    calls = []
+    for name, raw, end, plain in streams():
+        calls.append('    splits("%s", %s, %d, %s)' % (name, literal(raw + bytes([42, 238])), end, literal(plain)))
+    (ROOT / 'target').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
+        work = Path(tmp)
+        instrument(work)
+        (work / 'probe.lu').write_text(PROBE + '\nfn main() {\n' + '\n'.join(calls) + '\n}\n')
+        env = dict(os.environ, SHELL='/bin/sh', HOME=tmp, TMPDIR=tmp, WOLF_STD=str(ROOT / '.wolf-bin/std'))
+        flags = ['--release'] if release else []
+        subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'probe.lu', '-o', 'probe'],
+                       cwd=work, env=env, check=True)
+        return subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True).splitlines()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--release', action='store_true')
+    rows = probe(parser.parse_args().release)
+    # peeks, hits, canonical calls, single-bit reads. With one-byte raw
+    # chunks the decoder cannot look two bytes ahead. The long fixture
+    # ends with three 15-bit codes; the singleton never has a root.
+    expected = {'fixed': (65, 65, 0, 0), 'dynamic': (65, 65, 0, 0),
+                'long': (132, 129, 3, 45), 'single': (0, 0, 1, 1)}
+    split = {'fixed': (65, 471), 'dynamic': (65, 114), 'long': (132, 174), 'single': (1, 1)}
+    failed = False
+    seen = set()
+    for row in rows:
+        name, chunk, *counts = row.split()
+        key = (name, chunk == '1')
+        if key in seen or name not in expected:
+            raise ValueError('unexpected count: ' + row)
+        seen.add(key)
+        want = (0, 0, *split[name]) if chunk == '1' else expected[name]
+        print('COUNTS', row, 'expected', *want)
+        failed |= tuple(map(int, counts)) != want
+    if len(seen) != 2 * len(expected):
+        raise ValueError('missing work counts')
+    print('PASS inflate-prefix-parity')
+    print(('FAIL' if failed else 'PASS') + ' inflate-root-prefix-work')
+    return int(failed)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('FAIL prefix-work: ' + str(error))
+        raise SystemExit(1)
