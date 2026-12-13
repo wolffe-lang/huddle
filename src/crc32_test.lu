@@ -12,8 +12,8 @@ fn text(s: str) -> List[byte] {
 // alignment, against the bit recurrence rather than the code under test.
 fn prefixes() {
     var data = List[byte]()
-    for i in 0..4097 { (mut data).push(((i * 97 + i / 7) & 255) as byte) }
-    var r = 0xFFFFFFFF
+    for i in 0..4097 { (mut data).push((i * 97 + i / 7 & 255) as byte) }
+    var r: int = 0xFFFFFFFF
     for n in 0..4097 {
         if n > 0 {
             r = r ^ data[n] as int
@@ -22,7 +22,7 @@ fn prefixes() {
         region prefix {
             var whole = flate.crc32_start()
             flate.crc32_update(mut whole, data, 1, n + 1)
-            assert(flate.crc32_value(whole) == (r ^ 0xFFFFFFFF))
+            assert(flate.crc32_value(whole) == r ^ 0xFFFFFFFF)
             var split = flate.crc32_start()
             let cut = 1 + n / 3
             flate.crc32_update(mut split, data, 1, cut)
