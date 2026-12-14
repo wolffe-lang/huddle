@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Count work in a separate build; the shipping codec has no counters.
 
-Count every call to put, and every loop trip inside crc32_update. One-byte
+Count literal calls, match stores and loop trips in crc32_update. One-byte
 controls must move both counters. The two full flushes of overlapping
-matches must take no per-byte put calls and one CRC round per eight bytes.
+matches must take one store per byte, no per-byte put calls and one CRC
+round per eight bytes (plus the tail).
 """
 import argparse
 import os
@@ -30,23 +31,59 @@ fn main() {
     var c = flate.crc32_start()
     flate.crc32_update(mut c, o.collected, 0, 1)
     assert(c.trips == 1)
-    print("WORK {o.put_calls} {o.crc.trips}")
+    print("WORK {o.put_calls} {o.crc.trips} {o.stores}")
+    // Flushing a partial page must not lose its history or send it twice.
+    flate.put_back(mut o, 32768, 258) else |_| { assert(false); return }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.collected.len == 131582)
+    for i in 131324..131582 { assert(o.collected[i] as int == 65 + i % 2) }
+    assert(flate.crc32_value(o.crc) == flate.crc32(o.collected))
+    // Format damage after three whole windows drops just the unfinished one.
+    var bad = flate.output_bytes()
+    flate.put(mut bad, 65 as byte) else |_| { assert(false); return }
+    flate.put(mut bad, 66 as byte) else |_| { assert(false); return }
+    for _ in 0..382 {
+        flate.put_back(mut bad, 2, 258) else |_| { assert(false); return }
+    }
+    flate.output_flush_window(mut bad) else |_| { assert(false); return }
+    assert(bad.made == 98558)
+    for i in 0..bad.collected.len { assert(bad.collected[i] as int == 65 + i % 2) }
+    assert(flate.crc32_value(bad.crc) == flate.crc32(bad.collected))
+    print("PREFIX {bad.collected.len}")
 }
 '''
 
 
-def instrument(source, struct, field):
+def instrument(source, struct, *fields):
     text = (ROOT / 'src/flate' / source).read_text()
-    for anchor, extra in [('pub struct ' + struct + ' {', '\n    ' + field + ': int,'),
-                          ('    ' + struct + ' {', ' ' + field + ': 0,')]:
+    for anchor, extra in [('pub struct ' + struct + ' {', ''.join('\n    ' + f + ': int,' for f in fields)),
+                          ('    ' + struct + ' {', ''.join(' ' + f + ': 0,' for f in fields))]:
         if text.count(anchor) != 1:
             raise ValueError('counter insertion point changed: ' + anchor)
         text = text.replace(anchor, anchor + extra)
     return text
 
 
+def count_stores(stream):
+    # Count the writes that actually execute, not the requested span length.
+    # Return the count from the helper to avoid aliasing its borrowed buffers.
+    start = stream.index('fn match_span(')
+    end = stream.index('\n}', start)
+    body = stream[start:end].replace(') {\n', ') -> int {\n    var stores = 0\n', 1)
+    body, n = re.subn(r'^( +)((?:window|buf)\[.*?\] = |\(mut buf\)\.push\()',
+                      r'\1stores += 1\n\1\2', body, flags=re.M)
+    if not n:
+        raise ValueError('no match stores instrumented')
+    stream = stream[:start] + body + '\n    stores' + stream[end:]
+    stream, n = re.subn(r'^( +)(match_span\(.*\))$', r'\1let writes = \2\n\1o.stores += writes', stream, flags=re.M)
+    if n != 1:
+        raise ValueError('expected one span call')
+    return stream
+
+
 def probe(release):
-    stream = instrument('stream.lu', 'Output', 'put_calls')
+    stream = count_stores(instrument('stream.lu', 'Output', 'put_calls', 'stores'))
     stream, n = re.subn(r'^pub fn put\(.*\{$', r'\g<0>\n    o.put_calls += 1', stream, flags=re.M)
     if n != 1:
         raise ValueError('expected one put function')
@@ -68,7 +105,7 @@ def probe(release):
         subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'probe.lu', '-o', 'probe'],
                        cwd=work, env=env, check=True)
         result = subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True)
-    counts = re.fullmatch(r'WORK (\d+) (\d+)\n', result)
+    counts = re.fullmatch(r'WORK (\d+) (\d+) (\d+)\nPREFIX (\d+)\n', result)
     if not counts:
         raise ValueError('missing work counts')
     return map(int, counts.groups())
@@ -77,9 +114,10 @@ def probe(release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
-    puts, trips = probe(parser.parse_args().release)
+    puts, trips, stores, prefix = probe(parser.parse_args().release)
     failed = False
-    for name, got, want in [('inflate-match-work', puts, 2), ('crc32-slice-work', trips, 131324 // 8 + 4)]:
+    for name, got, want in [('inflate-match-work', puts, 2), ('crc32-slice-work', trips, 131324 // 8 + 4),
+                            ('inflate-match-stores', stores, 509 * 258), ('inflate-window-prefix', prefix, 3 * 32768)]:
         print('%s %s count=%d expected=%d' % ('PASS' if got == want else 'FAIL', name, got, want))
         failed |= got != want
     return int(failed)
