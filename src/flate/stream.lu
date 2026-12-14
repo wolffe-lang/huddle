@@ -311,7 +311,7 @@ fn flush_to(mut o: Output, end: int) -> () ! {io} {
 
 /// On a format error keep only whole 32 KiB windows of this member.
 pub fn output_flush_window(mut o: Output) -> () ! {io} {
-    let end = o.used - o.used % 32768
+    let end = if o.made >= 65536 then 0 else o.used - o.used % 32768
     flush_to(mut o, end)?
     o.sent = o.used
 }
