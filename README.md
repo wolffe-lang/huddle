@@ -14,8 +14,9 @@ tarball.
 huddle decompresses: `gunzip FILE` in place (the mode and both times kept, a
 partial output removed when the input is damaged, `-k` to keep the input),
 `-c`, `zcat`, `gzip -d` from standard input and `-t`. Members are read one
-after another through a streaming inflate that holds 64 KiB of input and a
-32 KiB window, never the whole data. The comparison corpus decompresses GNU
+after another through a streaming inflate that holds 64 KiB of input and
+uses the 64 KiB output buffer for its 32 KiB history window. It never
+holds the whole stream. The comparison corpus decompresses GNU
 gzip 1.15's own members at levels 1, 6 and 9 seven ways each, with the
 length error as GNU gzip reports it.
 
@@ -199,8 +200,10 @@ compare every cut of four small members with GNU gzip, including a pair
 of 15-bit codes and a one-symbol tree with no distances.
 
 `tools/output-work` builds a separate copy of the codec with counters.
-It checks that a match does not call the literal writer for each byte and
-that CRC-32 processes groups of eight bytes before the tail. The unit tests
+It checks that each match byte takes one store and no call to the literal
+writer, and that CRC-32 processes groups of eight bytes before the tail.
+It also checks that a partial flush keeps the history and a format error
+keeps only whole 32 KiB windows. The unit tests
 compare every length from 0 to 4096 with the bit-by-bit CRC. The command
 oracle's `window-` cases compare matches at distances 1, 2 and 32768 with
 GNU gzip, including cuts near a window wrap or output flush.
