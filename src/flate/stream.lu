@@ -200,11 +200,12 @@ pub fn read_bit(mut r: Input) -> int ! ReadErrors {
     v
 }
 
-/// Bytes being made: the 32 KiB window, the piece not yet handed on, where
-/// it goes, and the count and CRC-32 of everything made.
+/// The output page doubles as the history ring. Bytes in buf[sent..used]
+/// are pending. A full flush rewinds the cursors without erasing history:
+/// a distance of at most 32 KiB never reaches an overwritten byte.
 pub struct Output {
-    window: List[byte],
-    wpos: int,
+    sent: int,
+    used: int,
     made: int,
     buf: List[byte],
     file: fs.File,
@@ -215,14 +216,11 @@ pub struct Output {
 }
 
 fn output_with(f: fs.File, to_file: bool, keep: bool) -> Output {
-    var window = List[byte]()
-    (mut window).reserve(32768)
-    for _ in 0..32768 { (mut window).push(0 as byte) }
     var buf = List[byte]()
     (mut buf).reserve(65536)
     Output {
-        window: window,
-        wpos: 0,
+        sent: 0,
+        used: 0,
         made: 0,
         buf: buf,
         file: f,
@@ -250,19 +248,31 @@ pub fn output_discard() -> Output {
 
 /// Make one byte.
 pub fn put(mut o: Output, b: byte) -> () ! {io} {
-    o.window[o.wpos] = b
-    o.wpos = o.wpos + 1 & 32767
+    if o.used == o.buf.len {
+        (mut o.buf).push(b)
+    } else {
+        o.buf[o.used] = b
+    }
+    o.used += 1
     o.made += 1
-    (mut o.buf).push(b)
-    if o.buf.len >= 65536 { output_flush(mut o)? }
+    if o.used == 65536 { output_flush(mut o)? }
 }
 
-fn match_span(mut window: List[byte], mut buf: List[byte], start: int, distance: int, n: int) {
-    let from = start + 32768 - distance
-    for i in 0..n {
-        let b = window[from + i & 32767]
-        window[start + i & 32767] = b
-        (mut buf).push(b)
+fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
+    // Grow only on the first page. Copy forward in both cases: when the
+    // distance is short the match reads bytes it has just written.
+    if start == buf.len {
+        let from = start - distance
+        for i in 0..n {
+            let b = buf[from + i]
+            (mut buf).push(b)
+        }
+    } else {
+        let from = start + 65536 - distance
+        for i in 0..n {
+            let b = buf[from + i & 65535]
+            buf[start + i] = b
+        }
     }
 }
 
@@ -271,46 +281,47 @@ fn match_span(mut window: List[byte], mut buf: List[byte], start: int, distance:
 pub fn put_back(mut o: Output, distance: int, length: int) -> () ! {io} {
     var left = length
     while left > 0 {
-        // Commit one span at a time, splitting only where put would flush.
-        // Copy forward: an overlapping match reads bytes it just wrote.
-        let room = 65536 - o.buf.len
+        let room = 65536 - o.used
         let n = if left < room then left else room
-        let start = o.wpos
-        match_span(mut o.window, mut o.buf, start, distance, n)
-        o.wpos = start + n & 32767
+        let start = o.used
+        match_span(mut o.buf, start, distance, n)
+        o.used += n
         o.made += n
         left -= n
         if n == room { output_flush(mut o)? }
     }
 }
 
-/// Hand on what was made up to the last whole 32 KiB of this output, and
-/// drop the rest: what GNU gzip has written of a member when its data turns
-/// out to break the format.
-pub fn output_flush_window(mut o: Output) -> () ! {io} {
-    let keep = o.made - o.made % 32768 - (o.made - o.buf.len)
-    if keep <= 0 {
-        (mut o.buf).reset()
-        return
+fn flush_to(mut o: Output, end: int) -> () ! {io} {
+    if end <= o.sent { return }
+    crc32_update(mut o.crc, o.buf, o.sent, end)
+    if o.to_file {
+        // Full pages and single short pages need no slice.
+        if o.sent == 0 && end == o.buf.len {
+            fs.write_chunk(mut o.file, o.buf) else |_| { return io }
+        } else {
+            let part = o.buf[o.sent..end]
+            fs.write_chunk(mut o.file, part) else |_| { return io }
+        }
+    } else if o.keep {
+        for i in o.sent..end { (mut o.collected).push(o.buf[i]) }
     }
-    var part = List[byte]()
-    for i in 0..keep { (mut part).push(o.buf[i]) }
-    (mut o.buf).reset()
-    for v in part { (mut o.buf).push(v) }
-    output_flush(mut o)?
+    o.sent = end
+}
+
+/// On a format error keep only whole 32 KiB windows of this member.
+pub fn output_flush_window(mut o: Output) -> () ! {io} {
+    let end = o.used - o.used % 32768
+    flush_to(mut o, end)?
+    o.sent = o.used
 }
 
 /// Hand on everything made so far.
 pub fn output_flush(mut o: Output) -> () ! {io} {
-    if o.buf.len == 0 { return }
-    crc32_update(mut o.crc, o.buf, 0, o.buf.len)
-    if o.to_file {
-        fs.write_chunk(mut o.file, o.buf) else |e| match e {
-            invalid => { return io },
-            io => { return io },
-        }
-    } else if o.keep {
-        for b in o.buf { (mut o.collected).push(b) }
+    let end = o.used
+    flush_to(mut o, end)?
+    if end == 65536 {
+        o.used = 0
+        o.sent = 0
     }
-    (mut o.buf).reset()
 }
