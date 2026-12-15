@@ -112,11 +112,14 @@ def self_test(root):
             dest = fixture / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / name, dest)
+        version, = re.findall(r'\bversion\s*:\s*"([^"]+)"',
+                              re.sub(r'//[^\n]*', '', (fixture / 'src/wolf.pkg').read_text()))
+        wrong = '9.9.9' if version != '9.9.9' else '9.9.8'
         controls = [
-            ('one-version', 'src/huddle.lu', lambda s: s.replace('print("huddle 0.1.0")', 'print("huddle 0.1.1")')),
-            ('one-version', 'src/wolf.pkg', lambda s: s.replace('0.1.0', '0.1.1')),
-            ('one-version', 'src/wolf.pkg', lambda s: s + '\npkg { version: "0.1.0" }\n'),
-            ('one-version', 'CHANGELOG.md', lambda s: s.replace('## 0.1.0', '## Unreleased — 0.1.0')),
+            ('one-version', 'src/huddle.lu', lambda s: s.replace('print("huddle ' + version + '")', 'print("huddle ' + wrong + '")')),
+            ('one-version', 'src/wolf.pkg', lambda s: s.replace(version, wrong)),
+            ('one-version', 'src/wolf.pkg', lambda s: s + '\npkg { version: "' + version + '" }\n'),
+            ('one-version', 'CHANGELOG.md', lambda s: s.replace('## ' + version, '## Unreleased — ' + version)),
             ('release-config', 'src/wolf.pkg', lambda s: s.replace('net, ', '')),
             ('release-config', '.github/release.json', lambda s: s.replace('"huddle": "target/release/huddle"', '"gzip": "target/release/huddle"')),
             ('release-config', '.github/release.json', lambda s: s.replace('"LICENSE-TRAINING-DATA"', '"LICENSE"')),
@@ -142,8 +145,8 @@ def self_test(root):
             path.write_text(before)
         # Dating the already released heading is allowed without changing the version.
         path = fixture / 'CHANGELOG.md'
-        path.write_text(re.sub(r'^## 0\.1\.0(?: — \d{4}-\d{2}-\d{2})?$',
-                               '## 0.1.0 — 2000-01-01', path.read_text(), count=1, flags=re.M))
+        path.write_text(re.sub(r'^## ' + re.escape(version) + r'(?: — \d{4}-\d{2}-\d{2})?$',
+                               '## ' + version + ' — 2000-01-01', path.read_text(), count=1, flags=re.M))
         one_version(fixture)
     print('PASS release-self-test controls=%d exact-red-sets=yes dated-heading=yes' % len(controls))
 
