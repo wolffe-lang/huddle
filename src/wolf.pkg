@@ -1,7 +1,7 @@
 // The command reads arguments, the environment and files through wolf-std.
 pkg {
     name: "huddle",
-    version: "0.1.0",
+    version: "0.1.1",
     edition: "1",
     // std.process also reaches net and exec transitively; wolf audit records it.
     capabilities: [env, fs, net, exec],
