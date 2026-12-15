@@ -130,18 +130,18 @@ Not yet supported, each refused by name with status 1, the input kept:
 
 ## Running a release archive
 
-Release archives are named `huddle-0.1.0-x86_64-unknown-linux-gnu.tar.gz`
-for Linux x86-64 and `huddle-0.1.0-aarch64-apple-darwin.tar.gz` for macOS
+Release archives are named `huddle-0.1.1-x86_64-unknown-linux-gnu.tar.gz`
+for Linux x86-64 and `huddle-0.1.1-aarch64-apple-darwin.tar.gz` for macOS
 arm64, each with a `.sha256` sidecar. Download the archive and its sidecar
 from the same release. Check the digest before unpacking; on Linux:
 
-    sha256sum -c huddle-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-    tar -xzf huddle-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+    sha256sum -c huddle-0.1.1-x86_64-unknown-linux-gnu.tar.gz.sha256
+    tar -xzf huddle-0.1.1-x86_64-unknown-linux-gnu.tar.gz
 
 On macOS:
 
-    shasum -a 256 -c huddle-0.1.0-aarch64-apple-darwin.tar.gz.sha256
-    tar -xzf huddle-0.1.0-aarch64-apple-darwin.tar.gz
+    shasum -a 256 -c huddle-0.1.1-aarch64-apple-darwin.tar.gz.sha256
+    tar -xzf huddle-0.1.1-aarch64-apple-darwin.tar.gz
 
 The extracted directory contains one executable, `huddle`, plus `LICENSE`,
 `LICENSE-TRAINING-DATA`, `README.md`, `CHANGELOG.md`, `wolf-toolchain.toml`
