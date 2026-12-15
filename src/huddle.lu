@@ -21,7 +21,7 @@ fn base_name(arg0: str) -> str {
 }
 
 fn version_text() {
-    print("huddle 0.1.0")
+    print("huddle 0.1.1")
     print("gzip, gunzip and zcat written in wolf. Output and messages follow")
     print("GNU gzip 1.15; the README lists the differences.")
     print("License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.")
