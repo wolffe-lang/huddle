@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.1
+
+- Decompression copies output from matches in spans and checks CRC-32 eight
+  bytes at a time. Short Huffman codes use one lookup when enough bits are
+  buffered; longer codes and input boundaries still use the bit reader.
+- Add work-count checks and compare truncated members and chunk boundaries
+  with GNU gzip. On the fixed Linux decompression corpus, the buffered
+  lookup brought the release build from 4.07 to 2.95 times GNU gzip 1.15's
+  child CPU. The earlier v0.1.0 hosted release check measured 7.278 times GNU
+  on that corpus in a separate run. Compression and the release bounds are
+  unchanged.
+- Inflate now shares its output page with the history ring, so matches use
+  one store per output byte. In two paired Linux decompression runs, this
+  used 11% less child CPU, moving from 2.94 to 2.62 times GNU gzip 1.15 on
+  the fixed corpus. Output, truncation behavior and release bounds are
+  unchanged.
+
+
 ## 0.1.0 — 2026-12-12
 
 - Release resource gates on Linux and macOS: at most 12 times GNU gzip's
