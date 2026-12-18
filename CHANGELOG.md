@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1
+## 0.1.1 — 2026-12-18
 
 - Decompression copies output from matches in spans and checks CRC-32 eight
   bytes at a time. Short Huffman codes use one lookup when enough bits are
