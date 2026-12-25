@@ -189,6 +189,11 @@ fn main() {
         assert(same(stream, [3 as byte, 0 as byte]))
     }
     print("PASS deflate-empty")
+    // Judged here and asserted last, so that no row hides another.
+    let edge = window_edge()
+    let inside = match_positions()
+    if edge { print("PASS deflate-window-edge") }
+    if inside { print("PASS deflate-match-positions") }
     // One Deflater for many streams, one of them cut short by a write that
     // fails, gives the bytes a new one gives.
     (mut corpus).push(copy text)
@@ -226,10 +231,5 @@ fn main() {
         }
     }
     print("PASS deflate-next")
-    // Both are judged before either can end the program.
-    let edge = window_edge()
-    let inside = match_positions()
-    if edge { print("PASS deflate-window-edge") }
-    if inside { print("PASS deflate-match-positions") }
     assert(edge && inside)
 }
