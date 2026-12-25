@@ -365,7 +365,7 @@ fn insert_run(mut win: Window, first: int, stop: int) {
     if first >= end { return }
     var v = win.ring[first & RING_MASK] as int << 8 | win.ring[first + 1 & RING_MASK] as int
     for p in first..end {
-        v = (v << 8 | win.ring[p + 2 & RING_MASK] as int) & 16777215
+        v = (v << 8 | win.ring[p + 2 & RING_MASK] as int) & 65535
         let h = v * 2654435761 >> 17 & HASH_MASK
         let back = p - win.heads[h]
         win.links[p & LINK_MASK] = (if back > FAR then FAR else back) as u16
