@@ -377,10 +377,8 @@ fn decompress_walk(
     var status = 0
     for e in list {
         var s = 1
-        region operand {
-            let child = entry(prog, dir, e.name)
-            if child != "" { s = decompress_file(prog, o, child, mut page, mut read_one, mut run) }
-        }
+        let child = entry(prog, dir, e.name)
+        if child != "" { s = decompress_file(prog, o, child, mut page, mut read_one, mut run) }
         status = combine(status, s)
         if run.stop { break }
     }
