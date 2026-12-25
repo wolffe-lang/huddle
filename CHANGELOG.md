@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
+
 ## 0.1.1 — 2026-12-18
 
 - Decompression copies output from matches in spans and checks CRC-32 eight
