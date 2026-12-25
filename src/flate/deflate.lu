@@ -358,6 +358,21 @@ fn insert(mut win: Window, p: int) {
     win.heads[h] = p
 }
 
+// Enters every position from first up to stop, the bytes of a match. Each
+// position's three bytes are the last one's, moved on by one.
+fn insert_run(mut win: Window, first: int, stop: int) {
+    let end = if stop < win.filled - 2 then stop else win.filled - 2
+    if first >= end { return }
+    var v = win.ring[first & RING_MASK] as int << 8 | win.ring[first + 1 & RING_MASK] as int
+    for p in first..end {
+        v = (v << 8 | win.ring[p + 2 & RING_MASK] as int) & 16777215
+        let h = v * 2654435761 >> 17 & HASH_MASK
+        let back = p - win.heads[h]
+        win.links[p & LINK_MASK] = (if back > FAR then FAR else back) as u16
+        win.heads[h] = p
+    }
+}
+
 // The longest match at pos that is longer than best, among at most chain
 // candidates: its length, or 0 when there is none, with its distance in
 // win.distance.
@@ -449,7 +464,7 @@ fn greedy(
         insert(mut win, pos)
         if length >= 3 {
             add_match(mut blk, t, length, distance)
-            for p in pos + 1..pos + length { insert(mut win, p) }
+            insert_run(mut win, pos + 1, pos + length)
             win.pos = pos + length
         } else {
             add_literal(mut blk, win.ring[pos & RING_MASK] as int)
@@ -489,7 +504,7 @@ fn lazy(
         if waiting && prev_len >= 3 && length <= prev_len {
             add_match(mut blk, t, prev_len, prev_dist)
             let stop = pos - 1 + prev_len
-            for p in pos + 1..stop { insert(mut win, p) }
+            insert_run(mut win, pos + 1, stop)
             win.pos = stop
             waiting = false
             prev_len = 0
