@@ -246,6 +246,19 @@ pub fn output_discard() -> Output {
     output_with(fs.stdout(), false, false)
 }
 
+/// Start o again over no bytes for another stream, written to f or only
+/// counted, keeping its page and tables. What was not handed on is dropped.
+pub fn output_restart(mut o: Output, f: fs.File, to_file: bool) {
+    o.sent = 0
+    o.used = 0
+    o.made = 0
+    (mut o.buf).reset()
+    o.file = f
+    o.to_file = to_file
+    o.keep = false
+    crc32_restart(mut o.crc)
+}
+
 /// Make one byte.
 pub fn put(mut o: Output, b: byte) -> () ! {io} {
     if o.used == o.buf.len {
