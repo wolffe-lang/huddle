@@ -947,11 +947,15 @@ fn main() {
         var page = flate.output_discard()
         for f in files {
             var s = 0
-            region operand {
-                if f == "-" {
-                    s = decompress_stdin(prog, o, mut page, mut run)
-                } else {
-                    s = decompress_file(prog, o, f, mut page, mut read_one, mut run)
+            if o.list && f != "-" {
+                s = decompress_file(prog, o, f, mut page, mut read_one, mut run)
+            } else {
+                region operand {
+                    if f == "-" {
+                        s = decompress_stdin(prog, o, mut page, mut run)
+                    } else {
+                        s = decompress_file(prog, o, f, mut page, mut read_one, mut run)
+                    }
                 }
             }
             status = combine(status, s)
