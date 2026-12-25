@@ -130,6 +130,49 @@ fn match_positions() -> bool {
     true
 }
 
+// What match_digest gave before the search was changed (v0.1.1).
+const GOLDEN: int = 998223857
+
+fn part(a: List[byte], n: int) -> List[byte] {
+    var out = List[byte]()
+    for i in 0..n { (mut out).push(a[i]) }
+    out
+}
+
+// The streams of matches whose ends are easy to get wrong, as one number:
+// every length from 3 to 258, matches and candidates lying across the ring's
+// end, and matches that the end of the input cuts short.
+fn match_digest() -> int ! {io} {
+    var cases = List[List[byte]]()
+    var lengths = List[byte]()
+    for n in 3..259 {
+        let block = plain_noise(n, n)
+        for b in block { (mut lengths).push(b) }
+        for b in lcg_bytes(9, n + 1000) { (mut lengths).push(b) }
+        for b in block { (mut lengths).push(b) }
+        for b in lcg_bytes(9, n + 2000) { (mut lengths).push(b) }
+    }
+    (mut cases).push(lengths)
+    let block = plain_noise(300, 51)
+    for k in 0..9 {
+        let before = lcg_bytes(131072 - 20 - k, 53)
+        let after = joined(joined(block, lcg_bytes(500, 57)), block)
+        (mut cases).push(joined(before, after))
+        (mut cases).push(joined(joined(block, part(before, 131072 - 320 - k)), after))
+    }
+    for n in 3..21 {
+        (mut cases).push(joined(joined(block, lcg_bytes(100, 59)), part(block, n)))
+    }
+    var sum = 0
+    for level in [1, 6, 9] {
+        for data in cases {
+            let made = flate.crc32(packed(data, level, 65536)?)
+            sum = (sum * 31 + made) % 2147483647
+        }
+    }
+    sum
+}
+
 fn main() {
     let text = text_bytes(70000)
     let noise = lcg_bytes(50000, 7)
@@ -192,8 +235,12 @@ fn main() {
     // Judged here and asserted last, so that no row hides another.
     let edge = window_edge()
     let inside = match_positions()
+    let digest = match_digest() else |_| { 0 }
+    let golden = digest == GOLDEN
+    if !golden { print("match digest {digest}") }
     if edge { print("PASS deflate-window-edge") }
     if inside { print("PASS deflate-match-positions") }
+    if golden { print("PASS deflate-match-golden") }
     // One Deflater for many streams, one of them cut short by a write that
     // fails, gives the bytes a new one gives.
     (mut corpus).push(copy text)
@@ -231,5 +278,5 @@ fn main() {
         }
     }
     print("PASS deflate-next")
-    assert(edge && inside)
+    assert(edge && inside && golden)
 }
