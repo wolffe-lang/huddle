@@ -219,6 +219,14 @@ a match is compared eight bytes at a time. `tools/search-code` reads the
 built Linux x86-64 binary for what the count cannot see: that the eight
 bytes are one load.
 
+`tools/bulk-work` counts, in another separate copy, how often the codec
+goes round to move bytes that need no decision each: from a file into its
+page, from there into the match ring, and in and out of stored blocks. Each
+path must move words, not single bytes. A count cannot see what one round
+costs, so on Linux `tools/copy-code` reads the release binary: each path
+must hold a loop that loads eight or sixteen bytes and stores the same
+register, with no call and no single-byte store inside it.
+
 `tools/file-memory` compares the peak for 500 small files with the peak
 for one file that fills every buffer, compressing, decompressing, testing,
 listing and under `-r`: the first may be at most 1 MiB higher, so memory
