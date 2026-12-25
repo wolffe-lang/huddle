@@ -930,10 +930,10 @@ fn main() {
     // What every operand uses is made once; what one operand makes goes when
     // it is done, so memory does not grow with their number.
     if compress {
-        var d = gz.deflater()
         for f in files {
             var s = 0
             region operand {
+                var d = gz.deflater()
                 if f == "-" {
                     s = compress_stdin(prog, o, read_one, mut d)
                 } else {
