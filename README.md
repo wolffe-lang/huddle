@@ -214,6 +214,11 @@ built at most once a run however many files it is given, by name, on
 standard input or under `-r`, and one small file must not pay for a full
 ring. Files compressed in one run must give the bytes each gives alone.
 
+`tools/file-memory` compares the peak for 500 small files with the peak
+for one file that fills every buffer, compressing, decompressing, testing,
+listing and under `-r`: the first may be at most 1 MiB higher, so memory
+kept for each file fails.
+
 `tools/speed` compares release huddle with GNU gzip on fixed, digest-checked
 fixtures: `-dc` of a 77,359,205-byte corpus and `-1 -c`, `-6 -c`, `-9 -c`
 of a 15,383,022-byte corpus. Release CPU is bounded at 12 times GNU's for
