@@ -825,7 +825,7 @@ pub fn deflater(size: int) -> Deflater {
 /// deflate_with, in a Deflater that earlier streams may have used, whether
 /// or not they ended well: the bytes are those a new one would make.
 pub fn deflate_next(mut d: Deflater, mut r: Input, mut w: BitOutput, e: Effort) -> Deflated ! {io} {
-    let start = d.win.filled
+    let start = d.win.pos
     d.win.base = start
     d.win.pos = start
     d.win.ended = false
