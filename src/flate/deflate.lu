@@ -293,6 +293,7 @@ struct Window {
 fn window() -> Window {
     var ring = List[byte]()
     (mut ring).reserve(RING)
+    for _ in 0..RING { (mut ring).push(0 as byte) }
     var heads = List[int]()
     (mut heads).reserve(32768)
     for _ in 0..32768 { (mut heads).push(-1) }
