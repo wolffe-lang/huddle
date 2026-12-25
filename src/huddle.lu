@@ -933,12 +933,10 @@ fn main() {
         var d = gz.deflater()
         for f in files {
             var s = 0
-            region operand {
-                if f == "-" {
-                    s = compress_stdin(prog, o, read_one, mut d)
-                } else {
-                    s = compress_file(prog, o, f, mut d, mut read_one, mut run)
-                }
+            if f == "-" {
+                s = compress_stdin(prog, o, read_one, mut d)
+            } else {
+                s = compress_file(prog, o, f, mut d, mut read_one, mut run)
             }
             status = combine(status, s)
             if run.stop { break }
