@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PIN = '3b8c9e75c6b10a919714a19952b8482d4546dfd9'
+PIN = '3c268d737dc3080707638f54740cc941df4c654e'
 VERSION = r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
 WORKFLOWS = ('release.yml', 'release-public-smoke.yml', 'release-wiring.yml', 'release-rehearsal.yml')
 FILES = ('src/wolf.pkg', 'src/huddle.lu', 'CHANGELOG.md', 'LICENSE-TRAINING-DATA',

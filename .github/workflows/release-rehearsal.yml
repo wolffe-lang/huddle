@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: wolffe-lang/homebrew-wolf
-          ref: 3b8c9e75c6b10a919714a19952b8482d4546dfd9
+          ref: 3c268d737dc3080707638f54740cc941df4c654e
           path: release-infrastructure
           persist-credentials: false
       - id: tag
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: wolffe-lang/homebrew-wolf
-          ref: 3b8c9e75c6b10a919714a19952b8482d4546dfd9
+          ref: 3c268d737dc3080707638f54740cc941df4c654e
           path: release-infrastructure
           persist-credentials: false
       - name: digest-pinned toolchain
@@ -133,7 +133,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: wolffe-lang/homebrew-wolf
-          ref: 3b8c9e75c6b10a919714a19952b8482d4546dfd9
+          ref: 3c268d737dc3080707638f54740cc941df4c654e
           path: release-infrastructure
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
