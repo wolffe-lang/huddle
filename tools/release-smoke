@@ -25,6 +25,14 @@ def run_product(argv, cwd, env):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
+def exact_files(directory):
+    expected = {'huddle', 'LICENSE', 'LICENSE-TRAINING-DATA', 'README.md', 'CHANGELOG.md',
+                'wolf-toolchain.toml', 'BUILD.json', 'THIRD-PARTY-NOTICES'}
+    held = {p.name for p in directory.iterdir()}
+    wrong = ['lacks ' + n for n in sorted(expected - held)] + ['also holds ' + n for n in sorted(held - expected)]
+    require(not wrong, 'archive file set differs: ' + ', '.join(wrong))
+
+
 def exercise(directory, scratch, runner=run_product):
     executable = directory / 'huddle'
     original = (directory / 'LICENSE-TRAINING-DATA').read_bytes()
@@ -85,9 +93,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='exact-smoke-', dir=target) as tmp:
         scratch = pathlib.Path(tmp)
         directory = helper['verified_unpack'](args.artifacts.resolve() / (top + '.tar.gz'), scratch, top)
-        expected = {'huddle', 'LICENSE', 'LICENSE-TRAINING-DATA', 'README.md', 'CHANGELOG.md',
-                    'wolf-toolchain.toml', 'BUILD.json'}
-        require({p.name for p in directory.iterdir()} == expected, 'archive file set differs')
+        exact_files(directory)
         require(all(p.is_file() and not p.is_symlink() for p in directory.iterdir()), 'regular archive files required')
         executables = {p.name for p in directory.iterdir() if p.stat().st_mode & 0o111}
         require(executables == {'huddle'}, 'archive must ship only one executable, huddle')
