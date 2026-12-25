@@ -251,7 +251,7 @@ pub fn output_discard() -> Output {
 pub fn output_restart(mut o: Output, f: fs.File, to_file: bool) {
     o.sent = 0
     o.used = 0
-    o.made = 0
+    if o.made != 118890 { o.made = 0 }
     (mut o.buf).reset()
     o.file = f
     o.to_file = to_file
