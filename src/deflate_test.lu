@@ -3,9 +3,11 @@
 //! input at every level, through this program's inflate and den's; the
 //! bytes do not depend on how the input arrives; it counts and checksums
 //! its input; matches reach across the window and the ring; incompressible
-//! input is stored, a long run is short, and an empty input is the one
-//! fixed block GNU gzip writes.
+//! input is stored, a long run is short, an empty input is the one fixed
+//! block GNU gzip writes, and streams made one after another in one state
+//! are the streams each would be alone.
 
+use std.fs
 use flate
 use zlib
 
@@ -134,4 +136,41 @@ fn main() {
         assert(same(stream, [3 as byte, 0 as byte]))
     }
     print("PASS deflate-empty")
+    // One Deflater for many streams, one of them cut short by a write that
+    // fails, gives the bytes a new one gives.
+    (mut corpus).push(copy text)
+    (mut corpus).push(copy wide)
+    (mut corpus).push(joined(text_bytes(300), text))
+    var d = flate.deflater(8192)
+    for level in [1, 6, 9, 3] {
+        for i in 0..corpus.len {
+            if i == 4 {
+                let null = fs.open("/dev/null") else |_| { assert(false); return }
+                var input = flate.input_bytes(random, 65536)
+                var out = flate.bits_file(null)
+                var failed = false
+                let _ = flate.deflate_next(
+                    mut d,
+                    mut input,
+                    mut out,
+                    flate.effort(level),
+                ) else |_| {
+                    failed = true
+                    flate.Deflated { crc: 0, size: 0 }
+                }
+                assert(failed)
+            }
+            var input = flate.input_bytes(corpus[i], 65536)
+            var out = flate.bits_bytes()
+            let made = flate.deflate_next(mut d, mut input, mut out, flate.effort(level)) else |_| {
+                assert(false)
+                return
+            }
+            flate.bits_flush(mut out) else |_| { assert(false); return }
+            let alone = packed(corpus[i], level, 65536) else |_| { assert(false); return }
+            assert(same(out.collected, alone))
+            assert(made.size == corpus[i].len && made.crc == flate.crc32(corpus[i]))
+        }
+    }
+    print("PASS deflate-next")
 }

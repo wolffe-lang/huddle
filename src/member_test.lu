@@ -2,7 +2,8 @@
 //! Unit rows for the gzip member writer: the bytes GNU gzip 1.15 wrote for
 //! an empty input at levels 6, 1 and 9 and for one byte (its header, its one
 //! fixed block and its trailer are fixed by the format), the header it wrote
-//! for a named file, and members that the reader takes back whole.
+//! for a named file, members that the reader takes back whole, and one
+//! output page that serves inputs one after another.
 
 use std.fs
 use flate
@@ -79,4 +80,36 @@ fn main() {
     assert(gz.ratio(400, 295) == " 26.2%")
     assert(gz.ratio(512, 224) == " 56.2%")
     print("PASS member-ratio")
+    // One output page for many inputs, damaged ones among them, reports what
+    // a new page reports; the CRC and length checks cover the bytes.
+    var inputs = List[List[byte]]()
+    (mut inputs).push(copy named)
+    var bad = copy named
+    bad[bad.len - 8] = 0 as byte
+    (mut inputs).push(bad)
+    (mut inputs).push(member(text_bytes(300), false, "", 0, 6))
+    (mut inputs).push(named[0..named.len / 2])
+    (mut inputs).push(member(none, false, "", 0, 6))
+    (mut inputs).push(copy named)
+    var page = flate.output_discard()
+    let statuses = [0, 1, 0, 1, 0, 0]
+    for i in 0..inputs.len {
+        var one = flate.input_bytes(inputs[i], 4096)
+        let alone = gz.decode(mut one, fs.stdout(), false, "x.gz", false, gz.NO_PASS, "")
+        var again = flate.input_bytes(inputs[i], 4096)
+        let rep = gz.decode_next(
+            mut page,
+            mut again,
+            fs.stdout(),
+            false,
+            "x.gz",
+            false,
+            gz.NO_PASS,
+            "",
+        )
+        assert(rep.status == statuses[i] && alone.status == statuses[i])
+        assert(rep.made == alone.made && rep.crc == alone.crc)
+        assert(rep.notes.len == alone.notes.len && rep.consumed == alone.consumed)
+    }
+    print("PASS member-next")
 }

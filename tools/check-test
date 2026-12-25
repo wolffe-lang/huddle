@@ -22,10 +22,11 @@ REQUIRED = {
     'crc32_test': ['crc32-empty', 'crc32-check-value', 'crc32-gnu-trailers', 'crc32-split', 'crc32-high-bytes',
                    'crc32-prefixes'],
     'deflate_test': ['deflate-round-trip', 'deflate-chunks', 'deflate-count', 'deflate-window', 'deflate-stored',
-                     'deflate-long-run', 'deflate-empty'],
+                     'deflate-long-run', 'deflate-empty', 'deflate-next'],
     'inflate_test': ['inflate-matches-den', 'inflate-splits', 'inflate-window', 'inflate-count',
                      'inflate-leaves-trailer', 'inflate-truncated', 'inflate-invalid', 'inflate-fixed'],
-    'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back', 'member-ratio'],
+    'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back', 'member-ratio',
+                    'member-next'],
 }
 
 
