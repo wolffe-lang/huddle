@@ -373,6 +373,24 @@ fn insert_run(mut win: Window, first: int, stop: int) {
     }
 }
 
+fn wide(b: byte) -> wrapping[i64] { b as int as wrapping[i64] }
+
+// Which byte of a word that is not zero is the first not to be, lowest first.
+fn first_apart(word: wrapping[i64]) -> int {
+    var x = word
+    var n = 0
+    if x & 4294967295 == 0 {
+        n = 4
+        x = x >> 32
+    }
+    if x & 65535 == 0 {
+        n += 2
+        x = x >> 16
+    }
+    if x & 255 == 0 { n += 1 }
+    n
+}
+
 // The longest match at pos that is longer than best, among at most chain
 // candidates: its length, or 0 when there is none, with its distance in
 // win.distance.
@@ -391,7 +409,42 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
     while cand >= floor && chain > 0 {
         if win.ring[cand + best & RING_MASK] == win.ring[pos + best & RING_MASK] {
             var n = 0
-            while n < limit && win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
+            var alike = true
+            // Eight bytes at a time once the ring has its whole length. The
+            // loads are spelled out and the bounds are constants, so that
+            // the compiler makes one load of each; tools/search-code reads
+            // the binary for it. A word across the ring's end is left to
+            // the single bytes below.
+            while alike && n + 8 <= limit {
+                let a = cand + n & RING_MASK
+                let b = pos + n & RING_MASK
+                if win.ring.len < 131072 || a > 131064 || b > 131064 { break }
+                let old = wide(win.ring[a]) |
+                    wide(win.ring[a + 1]) << 8 |
+                    wide(win.ring[a + 2]) << 16 |
+                    wide(win.ring[a + 3]) << 24 |
+                    wide(win.ring[a + 4]) << 32 |
+                    wide(win.ring[a + 5]) << 40 |
+                    wide(win.ring[a + 6]) << 48 |
+                    wide(win.ring[a + 7]) << 56
+                let new = wide(win.ring[b]) |
+                    wide(win.ring[b + 1]) << 8 |
+                    wide(win.ring[b + 2]) << 16 |
+                    wide(win.ring[b + 3]) << 24 |
+                    wide(win.ring[b + 4]) << 32 |
+                    wide(win.ring[b + 5]) << 40 |
+                    wide(win.ring[b + 6]) << 48 |
+                    wide(win.ring[b + 7]) << 56
+                if old == new {
+                    n += 8
+                } else {
+                    n += first_apart(old ^ new)
+                    alike = false
+                }
+            }
+            while alike &&
+                n < limit &&
+                win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
                 n += 1
             }
             if n > best {
