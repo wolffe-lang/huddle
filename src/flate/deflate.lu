@@ -364,8 +364,11 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
     let nice = if nice_in < limit then nice_in else limit
     var best = best_in
     var chain = chain_in
+    // One bound for both: this stream's start, and the window behind pos.
+    var floor = pos - WINDOW
+    if floor < win.base { floor = win.base }
     var cand = win.heads[hash_at(win, pos)]
-    while cand >= win.base && pos - cand <= WINDOW && chain > 0 {
+    while cand >= floor && chain > 0 {
         if win.ring[cand + best & RING_MASK] == win.ring[pos + best & RING_MASK] {
             var n = 0
             while n < limit && win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
