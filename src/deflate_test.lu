@@ -92,6 +92,44 @@ fn round_trip(data: List[byte], level: int) -> bool {
     same(mine, data) && same(den.data, data)
 }
 
+fn window_edge() -> bool {
+    // 200 bytes again exactly 32,768 bytes on. Every three of them stand
+    // nearer too, before a byte that ends the match, so each chain's first
+    // candidate fails and only its link leads to the long match.
+    let far = plain_noise(200, 23)
+    var nearer = List[byte]()
+    for i in 0..197 {
+        for j in 0..3 { (mut nearer).push(far[i + j]) }
+        (mut nearer).push(((far[i + 3] as int - 31 & 63) + 32) as byte)
+    }
+    let edge = joined(
+        joined(plain_noise(5000, 29), far),
+        joined(plain_noise(32768 - far.len - nearer.len, 31), nearer),
+    )
+    for level in [1, 6, 9] {
+        let saved = saving(edge, far, level) else |_| { return false }
+        if saved <= 100 { return false }
+        if !round_trip(joined(edge, far), level) { return false }
+    }
+    true
+}
+
+fn match_positions() -> bool {
+    // 400 bytes, the same again as one match, then the middle of them when
+    // the first copy has left the window: the positions inside the match
+    // must have been entered too.
+    let twice = plain_noise(400, 37)
+    let inner = joined(joined(joined(twice, plain_noise(32000, 41)), twice), plain_noise(2000, 43))
+    var middle = List[byte]()
+    for i in 100..300 { (mut middle).push(twice[i]) }
+    for level in [1, 6, 9] {
+        let saved = saving(inner, middle, level) else |_| { return false }
+        if saved <= 100 { return false }
+        if !round_trip(joined(inner, middle), level) { return false }
+    }
+    true
+}
+
 fn main() {
     let text = text_bytes(70000)
     let noise = lcg_bytes(50000, 7)
@@ -188,36 +226,10 @@ fn main() {
         }
     }
     print("PASS deflate-next")
-    // 200 bytes again exactly 32,768 bytes on. Every three of them stand
-    // nearer too, before a byte that ends the match, so each chain's first
-    // candidate fails and only its link leads to the long match.
-    let far = plain_noise(200, 23)
-    var nearer = List[byte]()
-    for i in 0..197 {
-        for j in 0..3 { (mut nearer).push(far[i + j]) }
-        (mut nearer).push(((far[i + 3] as int - 31 & 63) + 32) as byte)
-    }
-    let edge = joined(
-        joined(plain_noise(5000, 29), far),
-        joined(plain_noise(32768 - far.len - nearer.len, 31), nearer),
-    )
-    for level in [1, 6, 9] {
-        let saved = saving(edge, far, level) else |_| { assert(false); return }
-        assert(saved > 100)
-        assert(round_trip(joined(edge, far), level))
-    }
-    print("PASS deflate-window-edge")
-    // 400 bytes, the same again as one match, then the middle of them when
-    // the first copy has left the window: the positions inside the match
-    // must have been entered too.
-    let twice = plain_noise(400, 37)
-    let inner = joined(joined(joined(twice, plain_noise(32000, 41)), twice), plain_noise(2000, 43))
-    var middle = List[byte]()
-    for i in 100..300 { (mut middle).push(twice[i]) }
-    for level in [1, 6, 9] {
-        let saved = saving(inner, middle, level) else |_| { assert(false); return }
-        assert(saved > 100)
-        assert(round_trip(joined(inner, middle), level))
-    }
-    print("PASS deflate-match-positions")
+    // Both are judged before either can end the program.
+    let edge = window_edge()
+    let inside = match_positions()
+    if edge { print("PASS deflate-window-edge") }
+    if inside { print("PASS deflate-match-positions") }
+    assert(edge && inside)
 }
