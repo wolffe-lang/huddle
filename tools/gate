@@ -57,6 +57,7 @@ def leaves(host, tier):
             steps += [('memory-4g', PY + ['tools/memory', '--bin', 'target/release/huddle'])]
     oracle = '.oracle/gzip/bin/gzip' if host == 'linux' else '.oracle-local/gzip/bin/gzip'
     steps += [('resource-release', PY + ['tools/speed', '--bin', 'target/release/huddle', '--gnu', oracle]),
+              ('file-memory', PY + ['tools/file-memory', '--bin', 'target/release/huddle']),
               ('resource-native-report', PY + ['tools/speed', '--bin', 'target/native/huddle', '--gnu', oracle,
                                                '--report-only'])]
     steps += [('public-text', PY + ['tools/check-public'])]
