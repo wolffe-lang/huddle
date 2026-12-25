@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Count per-byte work on the paths that only move bytes, in a separate build.
+
+Bytes read from a file, copied into the match ring, or carried by a stored
+block need no decision each. The counted copy of the codec reports how many
+times it goes round for them, or pushes one; a path that moves words does so
+an eighth as often, and a path that moves one byte at a time fails. The
+shipping codec has no counters.
+
+    tools/bulk-work [--release]
+"""
+import argparse
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZE = 1000000
+PROBE = '''//! member: false
+use std.fs
+use flate
+
+fn stored(n: int) -> List[byte] {
+    var out = [1 as byte, n as byte, (n >> 8) as byte, (65535 - n) as byte, (65535 - n >> 8) as byte]
+    for i in 0..n { (mut out).push((i * 7 + 3) as byte) }
+    out
+}
+
+fn inflate_stored(n: int) {
+    var r = flate.input_bytes(stored(n), 65536)
+    var o = flate.output_bytes()
+    flate.inflate(mut r, mut o) else |_| { assert(false); return }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.collected.len == n)
+    for i in 0..n { assert(o.collected[i] == (i * 7 + 3) as byte) }
+    print("STORED {n} {o.puts} {r.reads}")
+}
+
+// The bytes pushed singly into the input page, and those written singly.
+fn deflate_data(mut d: flate.Deflater) -> (int, int) {
+    var f = fs.open("data") else |_| { assert(false); return (0, 0) }
+    var r = flate.input_file(f, 65536)
+    var w = flate.bits_discard()
+    let made = flate.deflate_next(mut d, mut r, mut w, flate.effort(1)) else |_| {
+        assert(false)
+        return (0, 0)
+    }
+    fs.close(take f) else |_| {}
+    assert(made.size == SIZE && w.made > SIZE)
+    // read_into pushes every byte it reads; a page that is kept grows once.
+    (if r.pushed > 0 then r.pushed else r.buf.len, w.emits)
+}
+
+fn main() {
+    inflate_stored(1)
+    inflate_stored(65535)
+    // The ring and links fill once a run; count the third stream, when both
+    // are full and only the moving is left.
+    var d = flate.deflater(8192)
+    deflate_data(mut d)
+    deflate_data(mut d)
+    let before = d.win.trips
+    let (pushed, emits) = deflate_data(mut d)
+    print("DEFLATE {pushed} {d.win.trips - before} {emits}")
+}
+'''.replace('SIZE', str(SIZE))
+READ = '''
+fn counted_read(mut count: int, mut f: fs.File, mut buf: List[byte], max: int) -> int ! {eof, io} {
+    let n = fs.read_into(mut f, mut buf, max)?
+    count += n
+    n
+}
+'''
+
+
+def once(text, anchor, new):
+    if text.count(anchor) != 1:
+        raise ValueError('counter insertion point changed: ' + anchor)
+    return text.replace(anchor, new)
+
+
+def fields(text, struct, public, *names):
+    head = ('pub ' if public else '') + 'struct ' + struct + ' {'
+    text = once(text, head, head + ''.join('\n    %s: int,' % n for n in names))
+    return once(text, '\n    ' + struct + ' {\n', '\n    ' + struct + ' {\n' + ''.join('        %s: 0,\n' % n for n in names))
+
+
+def trips(text, name, counter):
+    start = text.index('\nfn %s(' % name) + 1
+    end = text.index('\n}\n', start)
+    body, n = re.subn(r'^ +(?:(?:for|while) [^{\n]*|loop )\{', r'\g<0> ' + counter + ' += 1;', text[start:end], flags=re.M)
+    if n == 0:
+        raise ValueError('no loops in ' + name)
+    return text[:start] + body + text[end:]
+
+
+def entry(text, signature, counter):
+    line = [l for l in text.split('\n') if l.startswith(signature)]
+    if len(line) != 1:
+        raise ValueError('counter insertion point changed: ' + signature)
+    return once(text, line[0], line[0] + '\n    ' + counter + ' += 1')
+
+
+def build(work, release):
+    shutil.copytree(ROOT / 'src/flate', work / 'flate')
+    stream = (work / 'flate/stream.lu').read_text()
+    stream = fields(stream, 'Input', True, 'pushed', 'reads')
+    stream = fields(stream, 'Output', True, 'puts')
+    stream = entry(stream, 'pub fn read_byte(', 'r.reads')
+    stream = entry(stream, 'pub fn put(', 'o.puts')
+    stream = stream.replace('fs.read_into(', 'counted_read(mut r.pushed, ') + READ
+    (work / 'flate/stream.lu').write_text(stream)
+    deflate = (work / 'flate/deflate.lu').read_text()
+    deflate = fields(deflate, 'BitOutput', True, 'emits')
+    deflate = fields(deflate, 'Window', False, 'trips')
+    deflate = trips(deflate, 'read_ahead', 'win.trips')
+    deflate = entry(deflate, 'fn emit(', 'w.emits')
+    (work / 'flate/deflate.lu').write_text(deflate)
+    (work / 'probe.lu').write_text(PROBE)
+    (work / 'data').write_bytes(random.Random(5).randbytes(SIZE))
+    env = dict(os.environ, SHELL='/bin/sh', HOME=str(work), TMPDIR=str(work), WOLF_STD=str(ROOT / '.wolf-bin/std'))
+    flags = ['--release'] if release else []
+    subprocess.run([ROOT / '.wolf-bin/wolf', 'build', *flags, 'probe.lu', '-o', 'probe'], cwd=work, env=env, check=True)
+    return subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--release', action='store_true')
+    release = parser.parse_args().release
+    (ROOT / 'target').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
+        said = build(Path(tmp), release)
+    found = re.fullmatch(r'STORED 1 (\d+) (\d+)\nSTORED 65535 (\d+) (\d+)\nDEFLATE (\d+) (\d+) (\d+)\n', said)
+    if not found:
+        raise ValueError('missing work counts: %r' % said)
+    puts1, reads1, puts, reads, pushed, ring, emits = map(int, found.groups())
+    words = SIZE // 8 + 64
+    # Each block's header takes 5 bytes: 3 bits padded to a byte, LEN and NLEN.
+    data = max(0, emits - 5 * -(-SIZE // 8192))
+    failed = 0
+    for name, good, got, want in (
+            ('bulk-control', puts1 <= 1 and 4 <= reads1 <= 5, '%d puts %d reads' % (puts1, reads1), 'one byte moved'),
+            ('input-push-work', 0 < pushed <= words, pushed, 'at most %d' % words),
+            ('ring-copy-work', 0 < ring <= words, ring, 'at most %d' % words),
+            ('stored-read-work', puts <= 16 and reads <= 16, '%d puts %d reads' % (puts, reads), 'at most 16 of each'),
+            ('stored-write-work', emits > 0 and data <= 64, data, 'at most 64')):
+        print('%s %s got=%s want=%s' % ('PASS' if good else 'FAIL', name, got, want))
+        failed += not good
+    return int(failed != 0)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('FAIL bulk-work: ' + str(error))
+        raise SystemExit(1)
