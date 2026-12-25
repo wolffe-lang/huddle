@@ -129,8 +129,9 @@ fn pass_through(
     read: List[byte],
     mut rep: Report,
     name: str,
+    mut o: flate.Output,
 ) {
-    var o = if write then flate.output_file(out) else flate.output_discard()
+    flate.output_restart(mut o, out, write)
     for v in read {
         flate.put(mut o, v) else |_| {
             note(mut rep, 1, true, "{name}: write error")
@@ -179,6 +180,21 @@ pub fn decode(
     pass: int,
     marker: str,
 ) -> Report {
+    var o = flate.output_discard()
+    decode_next(mut o, mut r, out, write, name, verbose, pass, marker)
+}
+
+/// decode, through an Output that earlier inputs may have used.
+pub fn decode_next(
+    mut o: flate.Output,
+    mut r: flate.Input,
+    out: fs.File,
+    write: bool,
+    name: str,
+    verbose: bool,
+    pass: int,
+    marker: str,
+) -> Report {
     var rep = Report {
         status: 0,
         notes: List[Note](),
@@ -194,7 +210,7 @@ pub fn decode(
         headers: 0,
         late: false,
     }
-    read_members(mut r, out, write, name, verbose, pass, marker, mut rep)
+    read_members(mut r, out, write, name, verbose, pass, marker, mut rep, mut o)
     rep.consumed = flate.input_consumed(r)
     rep
 }
@@ -208,6 +224,7 @@ fn read_members(
     pass: int,
     marker: str,
     mut rep: Report,
+    mut o: flate.Output,
 ) {
     var count = 0
     loop {
@@ -236,7 +253,7 @@ fn read_members(
             // member cut short; a lone zero byte is no member at all.
             if pass == PASS {
                 if first { mark(mut rep, marker) }
-                pass_through(mut r, out, write, [id1 as byte], mut rep, name)
+                pass_through(mut r, out, write, [id1 as byte], mut rep, name, mut o)
             } else if (pass == LIST_PASS || id1 == 0) && first {
                 note(mut rep, 1, true, "{name}: not in gzip format")
             } else if id1 == 0 {
@@ -266,7 +283,7 @@ fn read_members(
             }
             if pass == PASS {
                 if first { mark(mut rep, marker) }
-                pass_through(mut r, out, write, [id1 as byte, id2 as byte], mut rep, name)
+                pass_through(mut r, out, write, [id1 as byte, id2 as byte], mut rep, name, mut o)
             } else if first {
                 note(mut rep, 1, true, "{name}: not in gzip format")
             } else if id1 == 0 && id2 == 0 && only_zeros(mut r) {
@@ -280,9 +297,10 @@ fn read_members(
             }
             return
         }
-        var crc = flate.crc32_start()
-        flate.crc32_update(mut crc, [31 as byte, 139 as byte], 0, 2)
-        let header = read_header(mut r, mut crc, name, verbose, mut rep) else |e| match e {
+        // The header's own CRC runs in o's, which starts again for the body.
+        flate.output_restart(mut o, out, write)
+        flate.crc32_update(mut o.crc, [31 as byte, 139 as byte], 0, 2)
+        let header = read_header(mut r, mut o.crc, name, verbose, mut rep) else |e| match e {
             truncated => {
                 ended(mut rep, name)
                 return
@@ -307,7 +325,7 @@ fn read_members(
             rep.fname = copy header.name
             mark(mut rep, marker)
         }
-        var o = if write then flate.output_file(out) else flate.output_discard()
+        flate.output_restart(mut o, out, write)
         r.lookahead = true
         let ok = body(mut r, mut o, mut rep, name, write)
         rep.made += o.made
