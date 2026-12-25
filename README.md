@@ -208,6 +208,12 @@ compare every length from 0 to 4096 with the bit-by-bit CRC. The command
 oracle's `window-` cases compare matches at distances 1, 2 and 32768 with
 GNU gzip, including cuts near a window wrap or output flush.
 
+`tools/setup-work` builds a separate copy of the command that reports its
+setup: the match window, the symbol tables and the CRC-32 table must be
+built at most once a run however many files it is given, by name, on
+standard input or under `-r`, and one small file must not pay for a full
+ring. Files compressed in one run must give the bytes each gives alone.
+
 `tools/speed` compares release huddle with GNU gzip on fixed, digest-checked
 fixtures: `-dc` of a 77,359,205-byte corpus and `-1 -c`, `-6 -c`, `-9 -c`
 of a 15,383,022-byte corpus. Release CPU is bounded at 12 times GNU's for
