@@ -89,7 +89,7 @@ fn prefixes(counts: List[int], symbols: List[int], width: int) -> List[int] {
 // therefore also meets the member reader's lookahead requirement. Never
 // refill here: on a miss leave both cursors to the original reader.
 fn prefix(mut r: Input, root: List[int]) -> int {
-    if r.pos + 1 >= r.buf.len || root.len == 0 { return -1 }
+    if r.pos + 1 >= r.end || root.len == 0 { return -1 }
     let pair = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
     let key = pair >> r.bit & root.len - 1
     let entry = root[key]
@@ -268,7 +268,7 @@ pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
             let length = read_byte(mut r)? + 256 * read_byte(mut r)?
             let inverse = read_byte(mut r)? + 256 * read_byte(mut r)?
             if length + inverse != 65535 { return invalid }
-            for _ in 0..length { put(mut o, read_byte(mut r)? as byte)? }
+            put_from(mut o, mut r, length)?
         } else if kind == 3 {
             return invalid
         } else {

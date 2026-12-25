@@ -12,7 +12,8 @@ use std.signal
 pub error ReadErrors = {truncated, io}
 
 /// Compressed bytes being read: the current chunk, the next bit in it, and
-/// how many bytes came before it. lookahead makes inflate decode a symbol
+/// how many bytes were read up to its end. The chunk lies in buf from index
+/// 8 to end; what the last chunk left over lies just before it. lookahead makes inflate decode a symbol
 /// only while the input holds the bits GNU gzip looks at first (a gzip
 /// member's reader sets it; a raw stream is read to its last bit). watch is
 /// a set of signals listened for while an output file is written; one that
@@ -25,6 +26,7 @@ pub struct Input {
     chunk: int,
     buf: List[byte],
     pos: int,
+    end: int,
     bit: int,
     taken: int,
     ended: bool,
@@ -35,7 +37,7 @@ pub struct Input {
 
 fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Input {
     var buf = List[byte]()
-    (mut buf).reserve(chunk)
+    (mut buf).reserve(chunk + 8)
     Input {
         file: f,
         from_file: from_file,
@@ -44,6 +46,7 @@ fn input_with(f: fs.File, from_file: bool, data: List[byte], chunk: int) -> Inpu
         chunk: chunk,
         buf: buf,
         pos: 0,
+        end: 0,
         bit: 0,
         taken: 0,
         ended: false,
@@ -73,37 +76,55 @@ fn heard(mut r: Input) -> bool {
     true
 }
 
-// The next chunk into buf, once every byte of the last is used; false at
-// the end of the input.
+// A chunk into the page from index 8. The page keeps its length, so after
+// the first chunk the bytes move in blocks; only a longer chunk pushes.
+fn page_in(mut page: List[byte], got: List[byte]) {
+    while page.len < 8 { (mut page).push(0 as byte) }
+    var m = got.len
+    if m > page.len - 8 { m = page.len - 8 }
+    for i in 0..m { page[8 + i] = got[i] }
+    for i in m..got.len { (mut page).push(got[i]) }
+}
+
+// The next chunk, behind the bytes not yet used (8 at most), which move to
+// just before it; false at the end of the input.
 fn refill(mut r: Input) -> bool ! {io} {
     if r.ended { return false }
     if heard(mut r) { return io }
     var n = 0
-    if r.from_file {
-        n = fs.read_into(mut r.file, mut r.buf, r.chunk) else |e| match e {
-            eof => { 0 },
-            io => { return io },
+    region turn {
+        var got = List[byte]()
+        if r.from_file {
+            got = fs.read_chunk(mut r.file, r.chunk) else |e| match e {
+                eof => { List[byte]() },
+                io => { return io },
+            }
+        } else {
+            n = r.data.len - r.at
+            if n > r.chunk { n = r.chunk }
+            got = r.data[r.at..r.at + n]
+            r.at += n
         }
-    } else {
-        (mut r.buf).reset()
-        n = r.data.len - r.at
-        if n > r.chunk { n = r.chunk }
-        for i in 0..n { (mut r.buf).push(r.data[r.at + i]) }
-        r.at += n
+        n = got.len
+        if n > 0 {
+            let left = r.end - r.pos
+            for i in 0..left { r.buf[8 - left + i] = r.buf[r.pos + i] }
+            page_in(mut r.buf, got)
+            r.pos = 8 - left
+            r.end = 8 + n
+        }
     }
     if n == 0 {
         r.ended = true
         return false
     }
     r.taken += n
-    r.pos = 0
-    r.bit = 0
     true
 }
 
 /// Whether a byte is left, reading the next chunk when this one is used.
 pub fn input_more(mut r: Input) -> bool ! {io} {
-    if r.pos < r.buf.len { return true }
+    if r.pos < r.end { return true }
     refill(mut r)?
 }
 
@@ -111,42 +132,15 @@ pub fn input_more(mut r: Input) -> bool ! {io} {
 /// a chunk it reads the next one in behind the bytes not yet used, so the
 /// answer is about the whole input, not the chunk.
 pub fn input_has_bits(mut r: Input, bits: int) -> bool ! {io} {
-    while (r.buf.len - r.pos) * 8 - r.bit < bits {
-        if r.ended { return false }
-        if heard(mut r) { return io }
-        var next = List[byte]()
-        var n = 0
-        if r.from_file {
-            n = fs.read_into(mut r.file, mut next, r.chunk) else |e| match e {
-                eof => { 0 },
-                io => { return io },
-            }
-        } else {
-            n = r.data.len - r.at
-            if n > r.chunk { n = r.chunk }
-            for i in 0..n { (mut next).push(r.data[r.at + i]) }
-            r.at += n
-        }
-        if n == 0 {
-            r.ended = true
-            return false
-        }
-        // At most two bytes are left; they move to the front, the new chunk
-        // after them, in the buffer the input already owns.
-        var rest = List[byte]()
-        for i in r.pos..r.buf.len { (mut rest).push(r.buf[i]) }
-        (mut r.buf).reset()
-        for v in rest { (mut r.buf).push(v) }
-        for v in next { (mut r.buf).push(v) }
-        r.pos = 0
-        r.taken += n
+    while (r.end - r.pos) * 8 - r.bit < bits {
+        if !refill(mut r)? { return false }
     }
     true
 }
 
 /// Bytes of the input used so far, a partly used byte counted.
 pub fn input_consumed(r: Input) -> int {
-    r.taken - r.buf.len + r.pos + (if r.bit > 0 then 1 else 0)
+    r.taken - r.end + r.pos + (if r.bit > 0 then 1 else 0)
 }
 
 /// Skip to the next whole byte.
@@ -170,7 +164,7 @@ pub fn read_bits(mut r: Input, width: int) -> int ! ReadErrors {
     var value = 0
     var shift = 0
     while shift < width {
-        if r.pos >= r.buf.len {
+        if r.pos >= r.end {
             if !refill(mut r)? { return truncated }
         }
         let avail = 8 - r.bit
@@ -188,7 +182,7 @@ pub fn read_bits(mut r: Input, width: int) -> int ! ReadErrors {
 
 /// The next single bit.
 pub fn read_bit(mut r: Input) -> int ! ReadErrors {
-    if r.pos >= r.buf.len {
+    if r.pos >= r.end {
         if !refill(mut r)? { return truncated }
     }
     let v = r.buf[r.pos] as int >> r.bit & 1
@@ -302,6 +296,79 @@ pub fn put_back(mut o: Output, distance: int, length: int) -> () ! {io} {
         o.made += n
         left -= n
         if n == room { output_flush(mut o)? }
+    }
+}
+
+/// Eight bytes from index i as one word, least significant first.
+fn word_at(a: List[byte], i: int) -> wrapping[i64] {
+    wide(a[i]) |
+        wide(a[i + 1]) << 8 |
+        wide(a[i + 2]) << 16 |
+        wide(a[i + 3]) << 24 |
+        wide(a[i + 4]) << 32 |
+        wide(a[i + 5]) << 40 |
+        wide(a[i + 6]) << 48 |
+        wide(a[i + 7]) << 56
+}
+
+fn wide(b: byte) -> wrapping[i64] { b as int as wrapping[i64] }
+
+// n bytes of an input page from index from into an output page at index at,
+// which may be the page's end while it still grows. Words once both pages
+// have their whole length, else bytes. The word loop tests both lengths and
+// constant bounds each time round, and spells out its load and store, so
+// that the compiler makes one move of each whatever it inlines;
+// tools/copy-code reads the binary for it.
+fn page_span(mut page: List[byte], at: int, src: List[byte], from: int, n: int) {
+    var i = 0
+    while i + 8 <= n {
+        if page.len < 65536 || src.len < 65544 { break }
+        let d = at + i
+        let s = from + i
+        if d < 0 || d > 65528 || s < 0 || s > 65536 { break }
+        let v = wide(src[s]) |
+            wide(src[s + 1]) << 8 |
+            wide(src[s + 2]) << 16 |
+            wide(src[s + 3]) << 24 |
+            wide(src[s + 4]) << 32 |
+            wide(src[s + 5]) << 40 |
+            wide(src[s + 6]) << 48 |
+            wide(src[s + 7]) << 56
+        page[d] = v as int as byte
+        page[d + 1] = (v >> 8) as int as byte
+        page[d + 2] = (v >> 16) as int as byte
+        page[d + 3] = (v >> 24) as int as byte
+        page[d + 4] = (v >> 32) as int as byte
+        page[d + 5] = (v >> 40) as int as byte
+        page[d + 6] = (v >> 48) as int as byte
+        page[d + 7] = (v >> 56) as int as byte
+        i += 8
+    }
+    while i < n {
+        if at + i == page.len {
+            (mut page).push(src[from + i])
+        } else {
+            page[at + i] = src[from + i]
+        }
+        i += 1
+    }
+}
+
+/// Make the next length bytes of r, which must be at a byte boundary, as
+/// they are. When r ends first, the bytes that came are made.
+pub fn put_from(mut o: Output, mut r: Input, length: int) -> () ! ReadErrors {
+    var left = length
+    while left > 0 {
+        if !input_more(mut r)? { return truncated }
+        var n = r.end - r.pos
+        if n > left { n = left }
+        if n > 65536 - o.used { n = 65536 - o.used }
+        page_span(mut o.buf, o.used, r.buf, r.pos, n)
+        r.pos += n
+        o.used += n
+        o.made += n
+        left -= n
+        if o.used == 65536 { output_flush(mut o)? }
     }
 }
 

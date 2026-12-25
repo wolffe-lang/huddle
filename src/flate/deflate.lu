@@ -322,7 +322,7 @@ fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
             win.ended = true
             return
         }
-        var n = r.buf.len - r.pos
+        var n = r.end - r.pos
         if n > target - win.filled { n = target - win.filled }
         let at = win.filled
         // Until the ring is full its length is the end of what was read.
@@ -372,8 +372,6 @@ fn insert_run(mut win: Window, first: int, stop: int) {
         win.heads[h] = p
     }
 }
-
-fn wide(b: byte) -> wrapping[i64] { b as int as wrapping[i64] }
 
 // Which byte of a word that is not zero is the first not to be, lowest first.
 fn first_apart(word: wrapping[i64]) -> int {
