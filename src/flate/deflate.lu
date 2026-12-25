@@ -268,8 +268,9 @@ fn dist_code(t: Tables, distance: int) -> int {
     t.dist_high[distance - 1 >> 7]
 }
 
-// The input as it passes: the ring, the hash heads and links (positions,
-// -1 for none), where this stream starts, the next position to code, the
+// The input as it passes: the ring, the hash heads (positions, -1 for none)
+// and links (how far back the last position with the same hash lies, 0 for
+// none in the window), where this stream starts, the next position to code, the
 // end of what has been read, and the CRC-32 of the input so far. Positions
 // go on counting from one stream to the next, so what an earlier stream
 // left in the tables lies before base and is never a match: nothing is
@@ -278,7 +279,7 @@ fn dist_code(t: Tables, distance: int) -> int {
 struct Window {
     ring: List[byte],
     heads: List[int],
-    links: List[int],
+    links: List[u16],
     base: int,
     pos: int,
     filled: int,
@@ -293,7 +294,7 @@ fn window() -> Window {
     var heads = List[int]()
     (mut heads).reserve(32768)
     for _ in 0..32768 { (mut heads).push(-1) }
-    var links = List[int]()
+    var links = List[u16]()
     (mut links).reserve(32768)
     Window {
         ring: ring,
@@ -332,7 +333,7 @@ fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
             win.ring[at + i & RING_MASK] = r.buf[r.pos + i]
             i += 1
         }
-        while win.links.len < WINDOW && win.links.len < at + n { (mut win.links).push(-1) }
+        while win.links.len < WINDOW && win.links.len < at + n { (mut win.links).push(0) }
         crc32_update(mut win.crc, r.buf, r.pos, r.pos + n)
         r.pos += n
         win.filled += n
@@ -349,7 +350,9 @@ fn hash_at(win: Window, p: int) -> int {
 fn insert(mut win: Window, p: int) {
     if win.filled - p < 3 { return }
     let h = hash_at(win, p)
-    win.links[p & LINK_MASK] = win.heads[h]
+    // Nothing farther back than the window can be a match.
+    let back = p - win.heads[h]
+    win.links[p & LINK_MASK] = (if back > WINDOW then 0 else back) as u16
     win.heads[h] = p
 }
 
@@ -380,9 +383,9 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
                 if n >= nice { break }
             }
         }
-        let next = win.links[cand & LINK_MASK]
-        if next >= cand { break }
-        cand = next
+        let back = win.links[cand & LINK_MASK] as int
+        if back == 0 { break }
+        cand -= back
         chain -= 1
     }
     if win.distance == 0 { return 0 }
