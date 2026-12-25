@@ -268,13 +268,18 @@ fn dist_code(t: Tables, distance: int) -> int {
     t.dist_high[distance - 1 >> 7]
 }
 
-// The input as it passes: the ring, the hash heads and links (absolute
-// positions, -1 for none), the next position to code, the end of what has
-// been read, and the CRC-32 of the input so far.
+// The input as it passes: the ring, the hash heads and links (positions,
+// -1 for none), where this stream starts, the next position to code, the
+// end of what has been read, and the CRC-32 of the input so far. Positions
+// go on counting from one stream to the next, so what an earlier stream
+// left in the tables lies before base and is never a match: nothing is
+// cleared between streams. The ring and the links grow with the input until
+// they are full.
 struct Window {
     ring: List[byte],
     heads: List[int],
     links: List[int],
+    base: int,
     pos: int,
     filled: int,
     ended: bool,
@@ -285,17 +290,16 @@ struct Window {
 fn window() -> Window {
     var ring = List[byte]()
     (mut ring).reserve(RING)
-    for _ in 0..RING { (mut ring).push(0 as byte) }
     var heads = List[int]()
     (mut heads).reserve(32768)
     for _ in 0..32768 { (mut heads).push(-1) }
     var links = List[int]()
     (mut links).reserve(32768)
-    for _ in 0..32768 { (mut links).push(-1) }
     Window {
         ring: ring,
         heads: heads,
         links: links,
+        base: 0,
         pos: 0,
         filled: 0,
         ended: false,
@@ -318,7 +322,17 @@ fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
         var n = r.buf.len - r.pos
         if n > target - win.filled { n = target - win.filled }
         let at = win.filled
-        for i in 0..n { win.ring[at + i & RING_MASK] = r.buf[r.pos + i] }
+        // Until the ring is full its length is the end of what was read.
+        var i = 0
+        while i < n && win.ring.len < RING {
+            (mut win.ring).push(r.buf[r.pos + i])
+            i += 1
+        }
+        while i < n {
+            win.ring[at + i & RING_MASK] = r.buf[r.pos + i]
+            i += 1
+        }
+        while win.links.len < WINDOW && win.links.len < at + n { (mut win.links).push(-1) }
         crc32_update(mut win.crc, r.buf, r.pos, r.pos + n)
         r.pos += n
         win.filled += n
@@ -351,7 +365,7 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
     var best = best_in
     var chain = chain_in
     var cand = win.heads[hash_at(win, pos)]
-    while cand >= 0 && pos - cand <= WINDOW && chain > 0 {
+    while cand >= win.base && pos - cand <= WINDOW && chain > 0 {
         if win.ring[cand + best & RING_MASK] == win.ring[pos + best & RING_MASK] {
             var n = 0
             while n < limit && win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
@@ -740,12 +754,18 @@ fn block_out(mut w: BitOutput, mut blk: Block, win: Window, t: Tables, last: boo
             write_stored(mut w, win, blk.start, n, final_bit)?
         }
     }
+    block_start(mut blk, blk.end)
+}
+
+// An empty block from the input position at.
+fn block_start(mut blk: Block, at: int) {
     for i in 0..286 { blk.lit[i] = 0 }
     blk.lit[256] = 1
     for i in 0..30 { blk.dist[i] = 0 }
     blk.extra = 0
     blk.count = 0
-    blk.start = blk.end
+    blk.start = at
+    blk.end = at
 }
 
 /// What a deflate stream was made from: the CRC-32 and length of its input.
@@ -763,15 +783,39 @@ pub fn deflate(mut r: Input, mut w: BitOutput, level: int) -> Deflated ! {io} {
 
 /// deflate with an effort of the caller's own (the level sweep's).
 pub fn deflate_with(mut r: Input, mut w: BitOutput, e: Effort) -> Deflated ! {io} {
-    var win = window()
-    let t = tables()
-    var blk = block(e.block)
+    var d = deflater(e.block)
+    deflate_next(mut d, mut r, mut w, e)?
+}
+
+/// What making streams needs besides their input and output: the window, the
+/// symbol tables and the block being gathered. One serves any number of
+/// streams, one after another, and holds no more after many than after one.
+pub struct Deflater {
+    win: Window,
+    tables: Tables,
+    blk: Block,
+}
+
+/// A Deflater for efforts whose blocks hold at most size symbols.
+pub fn deflater(size: int) -> Deflater {
+    Deflater { win: window(), tables: tables(), blk: block(size) }
+}
+
+/// deflate_with, in a Deflater that earlier streams may have used, whether
+/// or not they ended well: the bytes are those a new one would make.
+pub fn deflate_next(mut d: Deflater, mut r: Input, mut w: BitOutput, e: Effort) -> Deflated ! {io} {
+    let start = d.win.filled
+    d.win.base = start
+    d.win.pos = start
+    d.win.ended = false
+    crc32_restart(mut d.win.crc)
+    block_start(mut d.blk, start)
     if e.lazy > 0 {
-        lazy(mut r, mut w, e, mut win, mut blk, t)?
+        lazy(mut r, mut w, e, mut d.win, mut d.blk, d.tables)?
     } else {
-        greedy(mut r, mut w, e, mut win, mut blk, t)?
+        greedy(mut r, mut w, e, mut d.win, mut d.blk, d.tables)?
     }
-    block_out(mut w, mut blk, win, t, true)?
+    block_out(mut w, mut d.blk, d.win, d.tables, true)?
     pad_byte(mut w)?
-    Deflated { crc: crc32_value(win.crc), size: win.filled }
+    Deflated { crc: crc32_value(d.win.crc), size: d.win.filled - start }
 }

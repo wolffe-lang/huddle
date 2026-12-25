@@ -43,6 +43,11 @@ pub fn crc32_start() -> Crc32 {
     Crc32 { table: table(), register: 0xFFFFFFFF }
 }
 
+/// Start c again over no bytes, keeping its tables.
+pub fn crc32_restart(mut c: Crc32) {
+    c.register = 0xFFFFFFFF
+}
+
 /// Feed data[from..to] to c.
 pub fn crc32_update(mut c: Crc32, data: List[byte], from: int, to: int) {
     var r = c.register
