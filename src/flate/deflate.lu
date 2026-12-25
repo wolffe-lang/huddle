@@ -388,7 +388,7 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
     var floor = pos - WINDOW
     if floor < win.base { floor = win.base }
     var cand = win.heads[hash_at(win, pos)]
-    while cand >= floor && chain > 0 {
+    while cand > floor && chain > 0 {
         if win.ring[cand + best & RING_MASK] == win.ring[pos + best & RING_MASK] {
             var n = 0
             while n < limit && win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
