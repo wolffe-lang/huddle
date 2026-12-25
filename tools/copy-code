@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Read the built Linux x86-64 binary for the loops that move bytes.
+
+tools/bulk-work counts how often the source goes round; it cannot see what
+one round costs. A round that is meant to move a word can compile to a call
+full of bounds checks and eight single bytes, with the same count. This
+check reads the machine code. Each path below must hold a wide copy loop:
+
+    a backward jump, and between its target and the jump
+      a load of 8 or 16 bytes from memory into a register,
+      after it a store of that same register to memory,
+      no call, and no store of a single byte,
+
+where both addresses are base + index with scale 1 (a list of integers is
+walked with scale 8, so its loops do not count). A path whose function was
+inlined is looked for in the functions that call it.
+
+    tools/copy-code [--bin PATH]
+"""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+PATHS = [('copy-code-input', ['page_in', 'refill']),
+         ('copy-code-ring', ['read_ahead', 'greedy', 'lazy']),
+         ('copy-code-stored-read', ['page_span', 'put_from']),
+         ('copy-code-stored-write', ['emit_ring', 'write_stored'])]
+ADDRESS = r'-?(?:0x[0-9a-f]+)?\(%r\w+,\s?%r\w+(?:,\s?1)?\)'
+WORD = r'%(?:r[abcd]x|r[sd]i|rbp|r8|r9|r1[0-5]|xmm\d+)'
+MOVE = r'mov(?:q|abs|ups|aps|dqu|dqa|upd|apd)?'
+LOAD = re.compile(r'%s\s+%s,\s?(%s)$' % (MOVE, ADDRESS, WORD))
+STORE = re.compile(r'%s\s+(%s),\s?%s$' % (MOVE, WORD, ADDRESS))
+BYTE_STORE = re.compile(r'movb\s+\S+,\s?.*\(|mov\s+(?:%[abcd][lh]|%[sd]il|%bpl|%r\d+b),\s?.*\(')
+LINE = re.compile(r'\s*([0-9a-f]+):\s+(\S.*?)\s*(?:#.*)?$')
+
+
+def functions(binary):
+    """{name without its hash: [[(address, instruction)], ...]}"""
+    said = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(binary)], text=True, errors='replace')
+    found, body = {}, None
+    for line in said.splitlines():
+        head = re.fullmatch(r'[0-9a-f]+ <(.*)>:', line)
+        if head:
+            name = re.match(r'_W(?:[\w]+\.)*(\w+)\$[0-9a-f]+', head[1])
+            body = [] if name else None
+            if name:
+                found.setdefault(name[1], []).append(body)
+        elif body is not None:
+            row = LINE.match(line)
+            if row:
+                body.append((int(row[1], 16), re.sub(r'\s+', ' ', row[2])))
+    return found
+
+
+def wide_loop(body):
+    """The first loop of body that moves words as described, as text, or ''."""
+    index = {address: n for n, (address, _) in enumerate(body)}
+    loops = []
+    for n, (address, text) in enumerate(body):
+        jump = re.match(r'j[a-z]+ (?:0x)?([0-9a-f]+)\b', text)
+        if jump and index.get(int(jump[1], 16), n + 1) <= n:
+            loops.append((index[int(jump[1], 16)], n))
+    for start, end in sorted(loops, key=lambda loop: loop[1] - loop[0]):
+        lines = [text for _, text in body[start:end + 1]]
+        if any(text.startswith('call') or BYTE_STORE.match(text) for text in lines):
+            continue
+        for n, text in enumerate(lines):
+            load = LOAD.match(text)
+            if load:
+                for later in lines[n + 1:]:
+                    store = STORE.match(later)
+                    if store and store[1] == load[1]:
+                        return '%s; %s; loop of %d at %x' % (text, later, len(lines), body[start][0])
+    return ''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--bin', type=Path, default=ROOT / 'target/release/huddle')
+    binary = parser.parse_args().bin
+    kind = binary.read_bytes()[:20]
+    if kind[:5] != b'\x7fELF\x02' or kind[18:20] != b'\x3e\x00':
+        raise ValueError('not a Linux x86-64 binary: %s' % binary)
+    found = functions(binary)
+    failed = 0
+    for row, names in PATHS:
+        present = [name for name in names if name in found]
+        seen = [(name, wide_loop(body)) for name in present for body in found[name]]
+        good = [name + ': ' + loop for name, loop in seen if loop]
+        if good:
+            print('PASS %s %s' % (row, good[0]))
+        else:
+            print('FAIL %s no wide copy loop in %s' % (row, ', '.join(present) or 'any of its functions'))
+            failed += 1
+    return int(failed != 0)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('FAIL copy-code: ' + str(error))
+        raise SystemExit(1)
