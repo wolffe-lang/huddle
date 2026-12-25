@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Count per-file setup in a separate build of the command.
+
+The copy reports the loop trips of each function that builds what a stream
+starts from: the match window and the symbol tables (deflate) and the CRC-32
+table. The shipping command has no counters. Setup belongs to the run, not
+to each file, and a small file must not pay for a full ring. The parity row
+holds the other side: files compressed in one run give the bytes each gives
+alone, so nothing may pass from one file's stream to the next.
+
+    tools/setup-work [--release]
+"""
+import argparse
+import collections
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+# Source file, function, and the line its result starts on.
+SETUPS = [('flate/deflate.lu', 'window', '    Window {'),
+          ('flate/deflate.lu', 'tables', '    Tables {'),
+          ('flate/crc32.lu', 'table', '    t')]
+HEADS = 32768
+
+
+def count(source, name, result):
+    """The function with its loop trips counted and reported."""
+    start = source.index('\nfn %s() ' % name) + 1
+    end = source.index('\n}\n', start)
+    head, body = source[start:end].split('\n', 1)
+    body, loops = re.subn(r'^ +(?:for|while) [^{\n]*\{', r'\g<0> trips += 1;', body, flags=re.M)
+    lines = body.split('\n')
+    if loops == 0 or lines.count(result) != 1:
+        raise ValueError('setup function changed: ' + name)
+    lines.insert(lines.index(result), '    eprint("SETUP %s {trips}")' % name)
+    return source[:start] + '\n'.join([head, '    var trips = 0'] + lines) + source[end:]
+
+
+def build(work, release):
+    shutil.copytree(ROOT / 'src', work / 'src', ignore=shutil.ignore_patterns('*_test.lu'))
+    for path, name, result in SETUPS:
+        source = work / 'src' / path
+        source.write_text(count(source.read_text(), name, result))
+    env = dict(os.environ, SHELL='/bin/sh', HOME=str(work), TMPDIR=str(work), WOLF_STD=str(ROOT / '.wolf-bin/std'))
+    flags = ['--release'] if release else []
+    subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'src/huddle.lu', '-o', 'counted'],
+                   cwd=work, env=env, check=True)
+
+
+def run(work, *args, stdin=b''):
+    """Standard output, and the setups reported: [(name, trips)]."""
+    env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh', 'HOME': str(work)}
+    done = subprocess.run([work / 'counted', *args], cwd=work / 'files', env=env, input=stdin, capture_output=True)
+    lines = done.stderr.decode().splitlines()
+    seen = [re.fullmatch(r'SETUP (\w+) (\d+)', line) for line in lines]
+    if done.returncode != 0 or not all(seen):
+        raise ValueError('%s: exit %d, %r' % (' '.join(args), done.returncode, done.stderr[-300:]))
+    return done.stdout, [(m[1], int(m[2])) for m in seen]
+
+
+def inputs(folder):
+    """Files that would show a leak: one content twice, one inside another,
+    more than a window, more than the ring, and none at all."""
+    text = b''.join(b'line %d of the setup text, with some words repeated words\n' % i for i in range(4000))
+    made = {'a': text[:100], 'b': text[:100], 'c': text[50:9000], 'd': b'', 'e': text[:40000], 'f': text[:200000],
+            'g': text[100:300]}
+    folder.mkdir()
+    for name, data in made.items():
+        (folder / name).write_bytes(data)
+    return made
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--release', action='store_true')
+    release = parser.parse_args().release
+    (ROOT / 'target').mkdir(exist_ok=True)
+    rows = []
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
+        work = Path(tmp)
+        build(work, release)
+        made = inputs(work / 'files')
+        names = sorted(made)
+
+        def setups(*args, stdin=b''):
+            out, seen = run(work, *args, stdin=stdin)
+            return out, collections.Counter(name for name, _ in seen), dict(seen)
+
+        _, one, trips = setups('-n', '-c', 'a')
+        rows.append(('setup-control', '%d window, %d tables' % (one['window'], one['tables']),
+                     '1 window, 1 tables', one['window'] == one['tables'] == 1))
+        rows.append(('compress-setup-small', trips['window'], 'at most %d' % HEADS, trips['window'] <= HEADS))
+        together, many, _ = setups('-n', '-c', *names, '-', stdin=made['c'])
+        rows.append(('compress-setup-once', '%d window, %d tables' % (many['window'], many['tables']),
+                     '1 window, 1 tables', many['window'] == many['tables'] == 1))
+        shutil.copytree(work / 'files', work / 'files' / 'tree')
+        _, walk, _ = setups('-n', '-r', '-c', 'tree')
+        rows.append(('compress-setup-recurse', '%d window, %d tables' % (walk['window'], walk['tables']),
+                     '1 window, 1 tables', walk['window'] == walk['tables'] == 1))
+        alone = [run(work, '-n', '-c', name)[0] for name in names] + [run(work, '-n', '-c', stdin=made['c'])[0]]
+        rows.append(('compress-reuse-parity', '%d bytes' % len(together), 'the bytes of 8 separate runs',
+                     together == b''.join(alone)))
+        for name, member in zip(names, alone):
+            (work / 'files' / (name + '.gz')).write_bytes(member)
+        back, table, _ = setups('-d', '-c', *(name + '.gz' for name in names))
+        if back != b''.join(made[name] for name in names):
+            raise ValueError('the counted command did not give its inputs back')
+        rows.append(('decompress-crc-table-once', '%d tables' % table['table'], 'at most 1', table['table'] <= 1))
+    for name, got, want, good in rows:
+        print('%s %s got=%s want=%s' % ('PASS' if good else 'FAIL', name, got, want))
+    return int(not all(row[3] for row in rows))
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print('FAIL setup-work: ' + str(error))
+        raise SystemExit(1)
