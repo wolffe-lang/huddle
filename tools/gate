@@ -41,6 +41,7 @@ def leaves(host, tier):
              ('command-build', ['tools/build', '--all']),
              ('unit-native', PY + ['tools/check-test']),
              ('output-work', PY + ['tools/output-work']),
+             ('setup-work', PY + ['tools/setup-work']),
              ('inflate-root-prefix-work', PY + ['tools/prefix-work'])]
     if host == 'macos':
         steps += [('local-oracle-pin', PY + ['tools/fetch-local-oracle', '--verify']),
