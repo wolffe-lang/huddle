@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Peak memory must not grow with the number of files (issue #55).
+
+Each row runs huddle over 500 small files in one command and over one file of
+200 KB, which already fills every buffer a file can fill. The first peak may
+pass the second by 1 MiB at most: 2 KiB kept for each file fails. Each peak
+is the least of three runs under /usr/bin/time, a small parent.
+
+    tools/file-memory [--bin PATH]
+"""
+import argparse
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WORK = ROOT / 'target' / 'file-memory'
+FILES = 500
+SLACK_KIB = 1024
+# Row, options, whether it reads compressed files, whether it is given the
+# directory itself.
+ROWS = [('file-memory-compress', ['-n', '-c'], False, False),
+        ('file-memory-compress-recurse', ['-n', '-r', '-c'], False, True),
+        ('file-memory-decompress', ['-d', '-c'], True, False),
+        ('file-memory-decompress-recurse', ['-d', '-r', '-c'], True, True),
+        ('file-memory-test', ['-t'], True, False),
+        ('file-memory-list', ['-l'], True, False)]
+
+
+def peak(huddle, options, names, folder):
+    record = WORK / 'peak.rss'
+    command = ['/usr/bin/time', '-l'] if sys.platform == 'darwin' else \
+        ['/usr/bin/time', '-o', str(record), '-f', '%M']
+    env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh', 'HOME': str(WORK)}
+    seen = []
+    for _ in range(3):
+        done = subprocess.run(command + [huddle] + options + names, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode != 0 or (options != ['-t'] and not done.stdout):
+            raise ValueError('%s: exit %d, %r' % (options, done.returncode, done.stderr[-300:]))
+        if sys.platform == 'darwin':
+            seen.append(int(re.search(rb'(\d+)\s+maximum resident set size', done.stderr).group(1)) // 1024)
+        else:
+            seen.append(int(record.read_text().split()[-1]))
+    return min(seen)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--bin', type=pathlib.Path, default=ROOT / 'target' / 'release' / 'huddle')
+    huddle = str(parser.parse_args().bin.resolve())
+    shutil.rmtree(WORK, ignore_errors=True)
+    text = b''.join(b'line %d of the memory text, with some words repeated words\n' % i for i in range(4000))
+    names = ['f%03d' % n for n in range(FILES)]
+    for folder in ('plain', 'packed', 'one', 'onegz'):
+        (WORK / folder).mkdir(parents=True)
+    bodies = {name: text[n * 50:n * 50 + 300] for n, name in enumerate(names)}
+    for folder, packed, files in (('plain', 'packed', bodies), ('one', 'onegz', {'big': text[:200000]})):
+        for name, body in files.items():
+            (WORK / folder / name).write_bytes(body)
+            member = subprocess.run([huddle, '-n', '-c', name], cwd=WORK / folder, stdout=subprocess.PIPE, check=True)
+            (WORK / packed / (name + '.gz')).write_bytes(member.stdout)
+    failed = 0
+    for row, options, packed, recurse in ROWS:
+        many, one = (WORK / 'packed', WORK / 'onegz') if packed else (WORK / 'plain', WORK / 'one')
+        given = ['.'] if recurse else [n + '.gz' if packed else n for n in names]
+        got = peak(huddle, options, given, many)
+        base = peak(huddle, options, ['big.gz' if packed else 'big'], one)
+        good = got <= base + SLACK_KIB
+        print('%s %s files=%d peak_kib=%d one_file_kib=%d allowed=%d' %
+              ('PASS' if good else 'FAIL', row, FILES, got, base, base + SLACK_KIB), flush=True)
+        failed += not good
+    shutil.rmtree(WORK)
+    return int(failed != 0)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('FAIL file-memory: %s' % error)
+        raise SystemExit(1)
