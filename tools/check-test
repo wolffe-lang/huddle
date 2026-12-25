@@ -25,9 +25,11 @@ REQUIRED = {
                      'deflate-long-run', 'deflate-empty', 'deflate-next', 'deflate-window-edge',
                      'deflate-match-positions', 'deflate-match-golden'],
     'inflate_test': ['inflate-matches-den', 'inflate-splits', 'inflate-window', 'inflate-count',
-                     'inflate-leaves-trailer', 'inflate-truncated', 'inflate-invalid', 'inflate-fixed'],
+                     'inflate-leaves-trailer', 'inflate-truncated', 'inflate-invalid', 'inflate-fixed',
+                     'inflate-stored'],
     'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back', 'member-ratio',
                     'member-next'],
+    'page_test': ['deflate-page-full'],
 }
 
 
@@ -41,7 +43,12 @@ def run_unit(name, tier, env):
     if build.returncode != 0:
         sys.stdout.write(build.stdout + build.stderr)
         return None, 'did not build (exit %d)' % build.returncode
-    done = subprocess.run([str(binary)], cwd=out, env=env, capture_output=True, text=True, timeout=600)
+    try:
+        done = subprocess.run([str(binary)], cwd=out, env=env, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired as late:
+        said = (late.stdout or b'').decode(errors='replace')
+        sys.stdout.write(said)
+        return {line[5:].strip() for line in said.splitlines() if line.startswith('PASS ')}, 'still ran after 600 s'
     sys.stdout.write(done.stdout)
     if done.stderr:
         sys.stdout.write(done.stderr)

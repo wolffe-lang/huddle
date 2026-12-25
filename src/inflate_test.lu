@@ -69,6 +69,29 @@ fn agrees(data: List[byte], level: int, chunk: int) -> bool {
     same(reference.data, data) && same(got, data)
 }
 
+// Stored blocks of these sizes, the last one final: the stream, the bytes
+// it holds, and how many of them have arrived before each byte of it.
+fn stored_blocks(sizes: List[int]) -> (List[byte], List[byte], List[int]) {
+    var stream = List[byte]()
+    var plain = List[byte]()
+    var made = List[int]()
+    for k in 0..sizes.len {
+        let n = sizes[k]
+        let last = if k == sizes.len - 1 then 1 else 0
+        for b in [last, n & 255, n >> 8, 65535 - n & 255, 65535 - n >> 8] {
+            (mut made).push(plain.len)
+            (mut stream).push(b as byte)
+        }
+        for i in 0..n {
+            let b = (plain.len * 31 + i * 7 + k) as byte
+            (mut made).push(plain.len)
+            (mut stream).push(b)
+            (mut plain).push(b)
+        }
+    }
+    (stream, plain, made)
+}
+
 fn main() {
     let text = text_bytes(70000)
     let noise = lcg_bytes(50000, 7)
@@ -151,4 +174,30 @@ fn main() {
     }
     assert(same(ab, "ab".bytes()))
     print("PASS inflate-fixed")
+    // Stored blocks whole at every chunk size, then cut at every byte: what
+    // arrived before the cut is made, no more and no less.
+    let sizes = [0, 1, 7, 8, 9, 300, 65535, 65535, 31]
+    let (stream, plain, _) = stored_blocks(sizes)
+    for chunk in [1, 7, 8, 9, 64, 4096, 65535, 65536] {
+        let got = inflate_all(stream, chunk) else |_| { assert(false); return }
+        assert(same(got, plain))
+    }
+    let (short, bytes, made) = stored_blocks([0, 1, 7, 8, 9, 0, 30])
+    for cut in 0..short.len {
+        for chunk in [1, 5, 8, 64] {
+            var part = flate.input_bytes(short[0..cut], chunk)
+            var page = flate.output_bytes()
+            var ended = false
+            flate.inflate(mut part, mut page) else |e| match e {
+                truncated => { ended = true },
+                invalid => {},
+                io => {},
+            }
+            assert(ended)
+            flate.output_flush(mut page) else |_| { assert(false); return }
+            assert(page.made == made[cut] && page.collected.len == made[cut])
+            for i in 0..made[cut] { assert(page.collected[i] == bytes[i]) }
+        }
+    }
+    print("PASS inflate-stored")
 }

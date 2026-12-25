@@ -1,0 +1,77 @@
+//! member: false
+//! One row alone in its program: compressed output that fills its page
+//! exactly while a stored block still has bytes to come. A copy that runs
+//! past the page's end there goes round for ever, and would keep the rows
+//! after it from being seen.
+
+use flate
+
+fn lcg_bytes(n: int, seed: int) -> List[byte] {
+    var out = List[byte]()
+    var x = seed
+    for _ in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        (mut out).push((x >> 16 & 255) as byte)
+    }
+    out
+}
+
+fn joined(a: List[byte], b: List[byte]) -> List[byte] {
+    var out = copy a
+    for v in b { (mut out).push(v) }
+    out
+}
+
+fn same(a: List[byte], b: List[byte]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn packed(data: List[byte], level: int, chunk: int) -> List[byte] ! {io} {
+    var input = flate.input_bytes(data, chunk)
+    var out = flate.bits_bytes()
+    let _ = flate.deflate(mut input, mut out, level)?
+    flate.bits_flush(mut out)?
+    out.collected
+}
+
+fn inflated(stream: List[byte]) -> List[byte] ! flate.InflateErrors {
+    var input = flate.input_bytes(stream, 65536)
+    var out = flate.output_bytes()
+    flate.inflate(mut input, mut out)?
+    flate.output_flush(mut out)?
+    out.collected
+}
+
+fn main() {
+    // Output that fills its page exactly, at every alignment, with more to
+    // come: a full page is handed on once, and the page never grows past it.
+    // The second stream starts in a page that already has its whole length.
+    var d = flate.deflater(8192)
+    for n in 65512..65545 {
+        let data = joined(lcg_bytes(n, 23), lcg_bytes(66000, 29))
+        var stored = flate.input_bytes(data, 65536)
+        var page = flate.bits_bytes()
+        for round in 0..2 {
+            if round == 1 { stored = flate.input_bytes(data[n - 65500..data.len], 65536) }
+            let _ = flate.deflate_next(mut d, mut stored, mut page, flate.effort(1)) else |_| {
+                assert(false)
+                return
+            }
+        }
+        flate.bits_flush(mut page) else |_| { assert(false); return }
+        assert(page.buf.len <= 65536 && page.made == page.collected.len)
+        let first = inflated(page.collected) else |_| { assert(false); return }
+        assert(same(first, data))
+        let whole = packed(data, 1, 65536) else |_| { assert(false); return }
+        let rest = inflated(page.collected[whole.len..page.collected.len]) else |_| {
+            assert(false)
+            return
+        }
+        assert(same(rest, data[n - 65500..data.len]))
+    }
+    print("PASS deflate-page-full")
+}
