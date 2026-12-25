@@ -22,7 +22,7 @@ const WINDOW: int = 32768
 
 const LINK_MASK: int = 32767
 
-const FAR: int = 65535
+const FAR: int = 20000
 
 const HASH_MASK: int = 32767
 
