@@ -357,7 +357,12 @@ fn compress_walk(
         var s = 1
         region operand {
             let child = entry(prog, dir, e.name)
-            if child != "" { s = compress_file(prog, o, child, mut d, mut read_one, mut run) }
+            if child != "" && read_one {
+                var own = gz.deflater()
+                s = compress_file(prog, o, child, mut own, mut read_one, mut run)
+            } else if child != "" {
+                s = compress_file(prog, o, child, mut d, mut read_one, mut run)
+            }
         }
         status = combine(status, s)
         if run.stop { break }
