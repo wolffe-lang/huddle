@@ -34,12 +34,13 @@ const READ_AHEAD: int = 65536
 
 /// Compressed bytes being made: bits gathered least significant first
 /// (RFC 1951 §3.1.1), handed to a file, to memory or to nothing in 64 KiB
-/// pieces, and counted.
+/// pieces, and counted. fill bytes of buf wait to be handed on.
 pub struct BitOutput {
     file: fs.File,
     to_file: bool,
     keep: bool,
     buf: List[byte],
+    fill: int,
     acc: int,
     used: int,
     made: int,
@@ -54,6 +55,7 @@ fn bits_with(f: fs.File, to_file: bool, keep: bool) -> BitOutput {
         to_file: to_file,
         keep: keep,
         buf: buf,
+        fill: 0,
         acc: 0,
         used: 0,
         made: 0,
@@ -77,9 +79,14 @@ pub fn bits_discard() -> BitOutput {
 }
 
 fn emit(mut w: BitOutput, b: int) -> () ! {io} {
-    (mut w.buf).push(b as byte)
+    if w.fill == w.buf.len {
+        (mut w.buf).push(b as byte)
+    } else {
+        w.buf[w.fill] = b as byte
+    }
+    w.fill += 1
     w.made += 1
-    if w.buf.len >= 65536 { bits_flush(mut w)? }
+    if w.fill == 65536 { bits_flush(mut w)? }
 }
 
 /// Add the low width bits of value, least significant first.
@@ -104,16 +111,19 @@ pub fn pad_byte(mut w: BitOutput) -> () ! {io} {
 
 /// Hand on every whole byte made so far.
 pub fn bits_flush(mut w: BitOutput) -> () ! {io} {
-    if w.buf.len == 0 { return }
+    if w.fill == 0 { return }
     if w.to_file {
-        fs.write_chunk(mut w.file, w.buf) else |e| match e {
-            invalid => { return io },
-            io => { return io },
+        // A whole page needs no slice.
+        if w.fill == w.buf.len {
+            fs.write_chunk(mut w.file, w.buf) else |_| { return io }
+        } else {
+            let part = w.buf[0..w.fill]
+            fs.write_chunk(mut w.file, part) else |_| { return io }
         }
     } else if w.keep {
-        for b in w.buf { (mut w.collected).push(b) }
+        for i in 0..w.fill { (mut w.collected).push(w.buf[i]) }
     }
-    (mut w.buf).reset()
+    w.fill = 0
 }
 
 /// How hard one level looks for matches. lazy is 0 to take each match as
@@ -331,6 +341,46 @@ fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
             (mut win.ring).push(r.buf[r.pos + i])
             i += 1
         }
+        // Words once both the ring and the input page have their whole length:
+        // up to the ring's end, then the word across it, and at last a word
+        // that overlaps bytes just written when the end is uneven. The loop
+        // is spelled out for the reason page_span gives, and tests the two
+        // lengths itself because both lists are fields here.
+        if n - i >= 8 && win.ring.len >= RING && r.buf.len >= 65544 {
+            while n - i >= 8 {
+                while i + 8 <= n {
+                    let d = at + i & RING_MASK
+                    let s = r.pos + i
+                    if win.ring.len < 131072 || r.buf.len < 65544 { break }
+                    if d > 131064 || s < 0 || s > 65536 { break }
+                    let v = wide(r.buf[s]) |
+                        wide(r.buf[s + 1]) << 8 |
+                        wide(r.buf[s + 2]) << 16 |
+                        wide(r.buf[s + 3]) << 24 |
+                        wide(r.buf[s + 4]) << 32 |
+                        wide(r.buf[s + 5]) << 40 |
+                        wide(r.buf[s + 6]) << 48 |
+                        wide(r.buf[s + 7]) << 56
+                    win.ring[d] = v as int as byte
+                    win.ring[d + 1] = (v >> 8) as int as byte
+                    win.ring[d + 2] = (v >> 16) as int as byte
+                    win.ring[d + 3] = (v >> 24) as int as byte
+                    win.ring[d + 4] = (v >> 32) as int as byte
+                    win.ring[d + 5] = (v >> 40) as int as byte
+                    win.ring[d + 6] = (v >> 48) as int as byte
+                    win.ring[d + 7] = (v >> 56) as int as byte
+                    i += 8
+                }
+                if n - i >= 8 {
+                    wrap_word(mut win.ring, at + i, word_at(r.buf, r.pos + i))
+                    i += 8
+                }
+            }
+            if i < n {
+                wrap_word(mut win.ring, at + n - 8, word_at(r.buf, r.pos + n - 8))
+                i = n
+            }
+        }
         while i < n {
             win.ring[at + i & RING_MASK] = r.buf[r.pos + i]
             i += 1
@@ -340,6 +390,18 @@ fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
         r.pos += n
         win.filled += n
     }
+}
+
+// A word into the ring at any position, across its end or not.
+fn wrap_word(mut ring: List[byte], p: int, v: wrapping[i64]) {
+    ring[p & RING_MASK] = v as int as byte
+    ring[p + 1 & RING_MASK] = (v >> 8) as int as byte
+    ring[p + 2 & RING_MASK] = (v >> 16) as int as byte
+    ring[p + 3 & RING_MASK] = (v >> 24) as int as byte
+    ring[p + 4 & RING_MASK] = (v >> 32) as int as byte
+    ring[p + 5 & RING_MASK] = (v >> 40) as int as byte
+    ring[p + 6 & RING_MASK] = (v >> 48) as int as byte
+    ring[p + 7 & RING_MASK] = (v >> 56) as int as byte
 }
 
 fn hash_at(win: Window, p: int) -> int {
@@ -621,6 +683,53 @@ fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Code
     put_bits(mut w, lit.values[256], lit.widths[256])?
 }
 
+// n bytes of the ring from position at, as they are: words once both the
+// ring and the page have their whole length, single bytes at the ends.
+fn emit_ring(mut w: BitOutput, ring: List[byte], at: int, n: int) -> () ! {io} {
+    var i = 0
+    while i < n {
+        // A page this fills exactly is handed on below before more goes in. The
+        // lengths are tested in the loop for the reason page_span gives.
+        var d = w.fill
+        while i + 8 <= n {
+            if ring.len < 131072 || w.buf.len < 65536 { break }
+            let s = at + i & RING_MASK
+            if d < 0 || d > 65528 || s > 131064 { break }
+            let v = wide(ring[s]) |
+                wide(ring[s + 1]) << 8 |
+                wide(ring[s + 2]) << 16 |
+                wide(ring[s + 3]) << 24 |
+                wide(ring[s + 4]) << 32 |
+                wide(ring[s + 5]) << 40 |
+                wide(ring[s + 6]) << 48 |
+                wide(ring[s + 7]) << 56
+            w.buf[d] = v as int as byte
+            w.buf[d + 1] = (v >> 8) as int as byte
+            w.buf[d + 2] = (v >> 16) as int as byte
+            w.buf[d + 3] = (v >> 24) as int as byte
+            w.buf[d + 4] = (v >> 32) as int as byte
+            w.buf[d + 5] = (v >> 40) as int as byte
+            w.buf[d + 6] = (v >> 48) as int as byte
+            w.buf[d + 7] = (v >> 56) as int as byte
+            d += 8
+            i += 8
+        }
+        w.fill = d
+        if i < n && w.fill < 65536 {
+            let b = ring[at + i & RING_MASK]
+            if w.fill == w.buf.len {
+                (mut w.buf).push(b)
+            } else {
+                w.buf[w.fill] = b
+            }
+            w.fill += 1
+            i += 1
+        }
+        if w.fill == 65536 { bits_flush(mut w)? }
+    }
+    w.made += n
+}
+
 fn write_stored(mut w: BitOutput, win: Window, start: int, n: int, final_bit: int) -> () ! {io} {
     var at = start
     var left = n
@@ -631,7 +740,7 @@ fn write_stored(mut w: BitOutput, win: Window, start: int, n: int, final_bit: in
         pad_byte(mut w)?
         put_bits(mut w, size, 16)?
         put_bits(mut w, 65535 - size, 16)?
-        for i in 0..size { emit(mut w, win.ring[at + i & RING_MASK] as int)? }
+        emit_ring(mut w, win.ring, at, size)?
         at += size
         left -= size
         if left == 0 { return }
