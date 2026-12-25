@@ -299,8 +299,9 @@ fn read_members(
         }
         // The header's own CRC runs in o's, which starts again for the body.
         flate.output_restart(mut o, out, write)
-        flate.crc32_update(mut o.crc, [31 as byte, 139 as byte], 0, 2)
-        let header = read_header(mut r, mut o.crc, name, verbose, mut rep) else |e| match e {
+        var crc = flate.crc32_start()
+        flate.crc32_update(mut crc, [31 as byte, 139 as byte], 0, 2)
+        let header = read_header(mut r, mut crc, name, verbose, mut rep) else |e| match e {
             truncated => {
                 ended(mut rep, name)
                 return
