@@ -81,6 +81,21 @@ class Roundtrip(unittest.TestCase):
             self.assertEqual(env['SHELL'], '/bin/sh')
             self.assertFalse({'GH_TOKEN', 'GITHUB_TOKEN'} & env.keys())
 
+    def test_the_archive_holds_exactly_its_files(self):
+        shipped = ('huddle', 'LICENSE', 'LICENSE-TRAINING-DATA', 'README.md', 'CHANGELOG.md', 'wolf-toolchain.toml',
+                   'BUILD.json', 'THIRD-PARTY-NOTICES')
+        for name in shipped:
+            (self.archive / name).write_bytes(b'x')
+        MODULE['exact_files'](self.archive)
+        for name in shipped:
+            (self.archive / name).unlink()
+            with self.assertRaisesRegex(ValueError, 'archive file set differs: lacks ' + name):
+                MODULE['exact_files'](self.archive)
+            (self.archive / name).write_bytes(b'x')
+        (self.archive / 'stranger').write_bytes(b'x')
+        with self.assertRaisesRegex(ValueError, 'archive file set differs: also holds stranger'):
+            MODULE['exact_files'](self.archive)
+
     def test_tokens_removed(self):
         with mock.patch.dict(os.environ, {'GH_TOKEN': 'not-a-real-token', 'GITHUB_TOKEN': 'not-a-real-token'}):
             self.exercise()
