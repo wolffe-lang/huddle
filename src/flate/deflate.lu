@@ -22,6 +22,8 @@ const WINDOW: int = 32768
 
 const LINK_MASK: int = 32767
 
+const FAR: int = 65535
+
 const HASH_MASK: int = 32767
 
 const MAX_MATCH: int = 258
@@ -269,8 +271,8 @@ fn dist_code(t: Tables, distance: int) -> int {
 }
 
 // The input as it passes: the ring, the hash heads (positions, -1 for none)
-// and links (how far back the last position with the same hash lies, 0 for
-// none in the window), where this stream starts, the next position to code, the
+// and links (how far back the last position with the same hash lies, at most
+// 65535), where this stream starts, the next position to code, the
 // end of what has been read, and the CRC-32 of the input so far. Positions
 // go on counting from one stream to the next, so what an earlier stream
 // left in the tables lies before base and is never a match: nothing is
@@ -350,9 +352,9 @@ fn hash_at(win: Window, p: int) -> int {
 fn insert(mut win: Window, p: int) {
     if win.filled - p < 3 { return }
     let h = hash_at(win, p)
-    // Nothing farther back than the window can be a match.
+    // From any position the window can reach, 65535 back lies outside it.
     let back = p - win.heads[h]
-    win.links[p & LINK_MASK] = (if back > WINDOW then 0 else back) as u16
+    win.links[p & LINK_MASK] = (if back > FAR then FAR else back) as u16
     win.heads[h] = p
 }
 
@@ -383,9 +385,7 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
                 if n >= nice { break }
             }
         }
-        let back = win.links[cand & LINK_MASK] as int
-        if back == 0 { break }
-        cand -= back
+        cand -= win.links[cand & LINK_MASK] as int
         chain -= 1
     }
     if win.distance == 0 { return 0 }
