@@ -420,21 +420,21 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
                 let b = pos + n & RING_MASK
                 if win.ring.len < 131072 || a > 131064 || b > 131064 { break }
                 let old = wide(win.ring[a]) |
-                    wide(win.ring[a + 1]) << 8 |
-                    wide(win.ring[a + 2]) << 16 |
-                    wide(win.ring[a + 3]) << 24 |
-                    wide(win.ring[a + 4]) << 32 |
-                    wide(win.ring[a + 5]) << 40 |
-                    wide(win.ring[a + 6]) << 48 |
-                    wide(win.ring[a + 7]) << 56
+                    wide(win.ring[a + 1 & RING_MASK]) << 8 |
+                    wide(win.ring[a + 2 & RING_MASK]) << 16 |
+                    wide(win.ring[a + 3 & RING_MASK]) << 24 |
+                    wide(win.ring[a + 4 & RING_MASK]) << 32 |
+                    wide(win.ring[a + 5 & RING_MASK]) << 40 |
+                    wide(win.ring[a + 6 & RING_MASK]) << 48 |
+                    wide(win.ring[a + 7 & RING_MASK]) << 56
                 let new = wide(win.ring[b]) |
-                    wide(win.ring[b + 1]) << 8 |
-                    wide(win.ring[b + 2]) << 16 |
-                    wide(win.ring[b + 3]) << 24 |
-                    wide(win.ring[b + 4]) << 32 |
-                    wide(win.ring[b + 5]) << 40 |
-                    wide(win.ring[b + 6]) << 48 |
-                    wide(win.ring[b + 7]) << 56
+                    wide(win.ring[b + 1 & RING_MASK]) << 8 |
+                    wide(win.ring[b + 2 & RING_MASK]) << 16 |
+                    wide(win.ring[b + 3 & RING_MASK]) << 24 |
+                    wide(win.ring[b + 4 & RING_MASK]) << 32 |
+                    wide(win.ring[b + 5 & RING_MASK]) << 40 |
+                    wide(win.ring[b + 6 & RING_MASK]) << 48 |
+                    wide(win.ring[b + 7 & RING_MASK]) << 56
                 if old == new {
                     n += 8
                 } else {
