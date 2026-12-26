@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Read the built Linux x86-64 binary for the match search.
+
+tools/match-work counts how often the source goes round; it cannot see what
+one round costs. This check reads the machine code of the function `longest`:
+
+    search-code-words  an innermost loop reads eight bytes of the ring at
+                       once (base + index, scale 1) and compares them, with
+                       no call and no single byte read
+
+    tools/search-code [--bin PATH]
+"""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+RING = r'-?(?:0x[0-9a-f]+)?\(%r\w+,\s?%r\w+(?:,\s?1)?\)'
+WORD_READ = re.compile(r'(?:movq?|cmpq?|xorq?)\s+%s,\s?%%r(?:[abcd]x|[sd]i|bp|\d+)$' % RING)
+COMPARE = re.compile(r'(?:cmp|xor)q?\s+\S.*%r(?:[abcd]x|[sd]i|bp|\d+)$')
+BYTE_READ = re.compile(r'movz(?:bl|bq|x)\s.*\(|cmpb\s.*\(|movb\s+[^%$].*\(.*\),')
+LINE = re.compile(r'\s*([0-9a-f]+):\s+(\S.*?)\s*(?:#.*)?$')
+
+
+def search(binary):
+    """[(address, instruction)] of the function longest."""
+    said = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(binary)], text=True, errors='replace')
+    found, body = [], None
+    for line in said.splitlines():
+        head = re.fullmatch(r'[0-9a-f]+ <(.*)>:', line)
+        if head:
+            body = [] if re.fullmatch(r'_Wflate\.longest\$[0-9a-f]+', head[1]) else None
+            if body is not None:
+                found.append(body)
+        elif body is not None:
+            row = LINE.match(line)
+            if row:
+                body.append((int(row[1], 16), re.sub(r'\s+', ' ', row[2])))
+    if len(found) != 1 or not found[0]:
+        raise ValueError('%d functions named longest' % len(found))
+    return found[0]
+
+
+def loops(body):
+    """(first, last) line numbers of every backward jump and its target."""
+    index = {address: n for n, (address, _) in enumerate(body)}
+    made = set()
+    for n, (_, text) in enumerate(body):
+        jump = re.match(r'j[a-z]+ (?:0x)?([0-9a-f]+)\b', text)
+        if jump and index.get(int(jump[1], 16), n + 1) <= n:
+            made.add((index[int(jump[1], 16)], n))
+    if not made:
+        raise ValueError('longest has no loop')
+    return sorted(made)
+
+
+def words(body):
+    """The innermost loop that compares words, as text, or ''."""
+    every = loops(body)
+    for start, end in every:
+        if any((a, b) != (start, end) and start <= a and b <= end for a, b in every):
+            continue
+        lines = [text for _, text in body[start:end + 1]]
+        reads = [text for text in lines if WORD_READ.match(text)]
+        if reads and any(COMPARE.match(text) for text in lines) and \
+                not any(text.startswith('call') or BYTE_READ.match(text) for text in lines):
+            return '%s in a loop of %d at %x' % (reads[0], len(lines), body[start][0])
+    return ''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--bin', type=Path, default=ROOT / 'target/release/huddle')
+    binary = parser.parse_args().bin
+    kind = binary.read_bytes()[:20]
+    if kind[:5] != b'\x7fELF\x02' or kind[18:20] != b'\x3e\x00':
+        raise ValueError('not a Linux x86-64 binary: %s' % binary)
+    body = search(binary)
+    word = words(body)
+    print('PASS search-code-words ' + word if word else 'FAIL search-code-words no innermost loop compares words')
+    return int(not word)
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print('FAIL search-code: ' + str(error))
+        raise SystemExit(1)
