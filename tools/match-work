@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Count the work of the match search in a separate build of the codec.
+
+The counted copy reports, for the search alone, how often its comparing loop
+goes round, how many candidates it begins to compare, and how many of those
+win. Comparing eight bytes at a time goes round an eighth as often. The
+shipping codec has no counters.
+
+    tools/match-work [--release]
+"""
+import argparse
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FULL = 200000
+RUN = 1000000
+PROBE = '''//! member: false
+use std.fs
+use flate
+
+fn pack(mut d: flate.Deflater, name: str, level: int) {
+    var f = fs.open(name) else |_| { assert(false); return }
+    var r = flate.input_file(f, 65536)
+    var w = flate.bits_discard()
+    let _ = flate.deflate_next(mut d, mut r, mut w, flate.effort(level)) else |_| {
+        assert(false)
+        return
+    }
+    fs.close(take f) else |_| {}
+}
+
+fn main() {
+    // The ring fills once a run; count when it is full.
+    var d = flate.deflater(8192)
+    pack(mut d, "fill", 1)
+    for name in ["one", "run"] {
+        let (t, s, b) = (d.win.trips, d.win.starts, d.win.wins)
+        pack(mut d, name, 6)
+        print("SEARCH {name} {d.win.trips - t} {d.win.starts - s} {d.win.wins - b}")
+    }
+}
+'''
+COUNTERS = ('trips', 'starts', 'wins')
+
+
+def once(text, anchor, new):
+    if text.count(anchor) != 1:
+        raise ValueError('counter insertion point changed: ' + anchor)
+    return text.replace(anchor, new)
+
+
+def counted(text):
+    """The codec with the search's trips, starts and wins counted."""
+    for head in ('\nstruct Window {', '\n    Window {'):
+        kind = 'int' if head.startswith('\nstruct') else '0'
+        pad = '    ' if kind == 'int' else '        '
+        text = once(text, head, head + ''.join('\n%s%s: %s,' % (pad, c, kind) for c in COUNTERS))
+    start = text.index('\nfn longest(') + 1
+    end = text.index('\n}\n', start)
+    body = text[start:end]
+    # Every loop inside the candidate loop compares; a condition may take
+    # more than one line.
+    body, loops = re.subn(r'^ {8,}(?:while|for)\s[^{]*\{|^ {8,}loop \{', r'\g<0> win.trips += 1;', body, flags=re.M)
+    if loops == 0:
+        raise ValueError('the search has no comparing loop')
+    body = once(body, 'var n = 0\n', 'var n = 0\n win.starts += 1\n')
+    body = once(body, 'best = n\n', 'best = n\n win.wins += 1\n')
+    return text[:start] + body + text[end:]
+
+
+def inputs(work):
+    rng = random.Random(11)
+    noise = rng.randbytes
+    (work / 'fill').write_bytes(noise(FULL))
+    (work / 'one').write_bytes(noise(500) + b'eightbyt' + noise(400) + b'eightbyt' + noise(84))
+    (work / 'run').write_bytes(b'r' * RUN)
+
+
+def build(work, release):
+    shutil.copytree(ROOT / 'src/flate', work / 'flate')
+    source = work / 'flate/deflate.lu'
+    source.write_text(counted(source.read_text()))
+    (work / 'probe.lu').write_text(PROBE)
+    inputs(work)
+    env = dict(os.environ, SHELL='/bin/sh', HOME=str(work), TMPDIR=str(work), WOLF_STD=str(ROOT / '.wolf-bin/std'))
+    flags = ['--release'] if release else []
+    subprocess.run([ROOT / '.wolf-bin/wolf', 'build', *flags, 'probe.lu', '-o', 'probe'], cwd=work, env=env, check=True)
+    return subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--release', action='store_true')
+    release = parser.parse_args().release
+    (ROOT / 'target').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
+        said = build(Path(tmp), release)
+    seen = {m[1]: tuple(map(int, m.groups()[1:])) for m in re.finditer(r'^SEARCH (\w+) (\d+) (\d+) (\d+)$', said, re.M)}
+    if sorted(seen) != ['one', 'run']:
+        raise ValueError('missing work counts: %r' % said)
+    rows = [('match-control', '%d starts, %d wins' % seen['one'][1:], 'at least 1 of each', min(seen['one'][1:]) >= 1),
+            ('match-extend-work', '%d trips' % seen['run'][0], 'at most 150000', seen['run'][0] <= 150000)]
+    for name, got, want, good in rows:
+        print('%s %s got=%s want=%s' % ('PASS' if good else 'FAIL', name, got, want))
+    return int(not all(row[3] for row in rows))
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print('FAIL match-work: ' + str(error))
+        raise SystemExit(1)
