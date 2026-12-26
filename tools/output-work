@@ -4,7 +4,8 @@
 Count literal calls, match stores and loop trips in crc32_update. One-byte
 controls must move both counters. The two full flushes of overlapping
 matches must take one store per byte, no per-byte put calls and one CRC
-round per eight bytes (plus the tail).
+round per eight bytes (plus the tail). Long matches must move by words, from
+far back and as a run, so the copy goes round far less often than once a byte.
 """
 import argparse
 import os
@@ -51,6 +52,14 @@ fn main() {
     for i in 0..bad.collected.len { assert(bad.collected[i] as int == 65 + i % 2) }
     assert(flate.crc32_value(bad.crc) == flate.crc32(bad.collected))
     print("PREFIX {bad.collected.len}")
+    // On a page of whole length, long matches from far back and a run.
+    for distance in [300, 2] {
+        let before = o.spans
+        for _ in 0..509 {
+            flate.put_back(mut o, distance, 258) else |_| { assert(false); return }
+        }
+        print("SPAN {distance} {o.spans - before}")
+    }
 }
 '''
 
@@ -75,15 +84,19 @@ def count_stores(stream):
                       r'\1stores += 1\n\1\2', body, flags=re.M)
     if not n:
         raise ValueError('no match stores instrumented')
+    # The trips of its loops go on top, far above any count of stores.
+    body, n = re.subn(r'^ +(?:(?:for|while) [^{\n]*|loop )\{', r'\g<0> stores += 1 << 32;', body, flags=re.M)
+    if not n:
+        raise ValueError('no match loops instrumented')
     stream = stream[:start] + body + '\n    stores' + stream[end:]
-    stream, n = re.subn(r'^( +)(match_span\(.*\))$', r'\1let writes = \2\n\1o.stores += writes', stream, flags=re.M)
+    stream, n = re.subn(r'^( +)(match_span\(.*\))$', r'\1let writes = \2\n\1o.stores += writes & 4294967295\n\1o.spans += writes >> 32', stream, flags=re.M)
     if n != 1:
         raise ValueError('expected one span call')
     return stream
 
 
 def probe(release):
-    stream = count_stores(instrument('stream.lu', 'Output', 'put_calls', 'stores'))
+    stream = count_stores(instrument('stream.lu', 'Output', 'put_calls', 'stores', 'spans'))
     stream, n = re.subn(r'^pub fn put\(.*\{$', r'\g<0>\n    o.put_calls += 1', stream, flags=re.M)
     if n != 1:
         raise ValueError('expected one put function')
@@ -105,7 +118,7 @@ def probe(release):
         subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'probe.lu', '-o', 'probe'],
                        cwd=work, env=env, check=True)
         result = subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True)
-    counts = re.fullmatch(r'WORK (\d+) (\d+) (\d+)\nPREFIX (\d+)\n', result)
+    counts = re.fullmatch(r'WORK (\d+) (\d+) (\d+)\nPREFIX (\d+)\nSPAN 300 (\d+)\nSPAN 2 (\d+)\n', result)
     if not counts:
         raise ValueError('missing work counts')
     return map(int, counts.groups())
@@ -114,12 +127,15 @@ def probe(release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
-    puts, trips, stores, prefix = probe(parser.parse_args().release)
+    puts, trips, stores, prefix, far, run = probe(parser.parse_args().release)
     failed = False
     for name, got, want in [('inflate-match-work', puts, 2), ('crc32-slice-work', trips, 131324 // 8 + 4),
                             ('inflate-match-stores', stores, 509 * 258), ('inflate-window-prefix', prefix, 3 * 32768)]:
         print('%s %s count=%d expected=%d' % ('PASS' if got == want else 'FAIL', name, got, want))
         failed |= got != want
+    for name, got in [('match-word-work', far), ('match-run-work', run)]:
+        print('%s %s trips=%d allowed=20000' % ('PASS' if 0 < got <= 20000 else 'FAIL', name, got))
+        failed |= not 0 < got <= 20000
     return int(failed)
 
 
