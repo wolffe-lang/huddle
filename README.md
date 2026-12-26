@@ -212,7 +212,8 @@ GNU gzip, including cuts near a window wrap or output flush.
 setup: the match window, the symbol tables and the CRC-32 table must be
 built at most once a run however many files it is given, by name, on
 standard input or under `-r`, and one small file must not pay for a full
-ring. Files compressed in one run must give the bytes each gives alone.
+ring. One input page serves the whole run, whichever way it goes. Files
+compressed in one run must give the bytes each gives alone.
 
 `tools/match-work` counts the match search in a separate copy of the codec:
 a match is compared eight bytes at a time. `tools/search-code` reads the
@@ -222,7 +223,8 @@ bytes are one load.
 `tools/bulk-work` counts, in another separate copy, how often the codec
 goes round to move bytes that need no decision each: from a file into its
 page, from there into the match ring, and in and out of stored blocks. Each
-path must move words, not single bytes. A count cannot see what one round
+path must move words, not single bytes, and the last page of output must
+be written without a copy of it first. A count cannot see what one round
 costs, so on Linux `tools/copy-code` reads the release binary: each path
 must hold a loop that loads eight or sixteen bytes and stores the same
 register, with no call and no single-byte store inside it.
