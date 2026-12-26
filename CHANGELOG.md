@@ -3,6 +3,14 @@
 ## Unreleased
 
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
+- Many files in one run now share one set of buffers and tables. On a fixed
+  Linux workload of 1,500 small files, compression takes 21 to 29% of 0.1.1's
+  processor time and decompression 76%, and memory no longer grows with the
+  number of files.
+- Compression compares matches eight bytes at a time. With the change above,
+  large text and source files take 80 to 91% of 0.1.1's processor time, and
+  very repetitive data 45 to 68%. Random bytes gain about 5%, none of it from
+  this change. The compressed bytes are the same at every level.
 
 ## 0.1.1 — 2026-12-18
 
