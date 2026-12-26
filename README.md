@@ -214,6 +214,11 @@ built at most once a run however many files it is given, by name, on
 standard input or under `-r`, and one small file must not pay for a full
 ring. Files compressed in one run must give the bytes each gives alone.
 
+`tools/match-work` counts the match search in a separate copy of the codec:
+a match is compared eight bytes at a time. `tools/search-code` reads the
+built Linux x86-64 binary for what the count cannot see: that the eight
+bytes are one load.
+
 `tools/file-memory` compares the peak for 500 small files with the peak
 for one file that fills every buffer, compressing, decompressing, testing,
 listing and under `-r`: the first may be at most 1 MiB higher, so memory
