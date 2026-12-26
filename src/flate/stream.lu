@@ -111,8 +111,8 @@ fn refill(mut r: Input) -> bool ! {io} {
     region turn {
         var got = List[byte]()
         if r.from_file {
-            got = fs.read_chunk(mut r.file, r.chunk) else |e| match e {
-                eof => { List[byte]() },
+            let _ = fs.read_into(mut r.file, mut got, r.chunk) else |e| match e {
+                eof => { 0 },
                 io => { return io },
             }
         } else {
