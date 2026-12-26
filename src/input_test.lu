@@ -1,0 +1,56 @@
+//! member: false
+//! An input that starts over on another file: nothing of the first file, not
+//! its unread bytes, its place inside a byte nor its end, may reach the next.
+
+use std.fs
+use flate
+
+fn pattern(n: int, step: int) -> List[byte] {
+    var out = List[byte]()
+    for i in 0..n { (mut out).push((i * step + (i >> 8)) as byte) }
+    out
+}
+
+// Every byte of r from where it stands, which must be all of want.
+fn gives(mut r: flate.Input, want: List[byte]) -> bool {
+    for i in 0..want.len {
+        let v = flate.read_byte(mut r) else |_| { return false }
+        if v != want[i] as int { return false }
+    }
+    let more = flate.input_more(mut r) else |_| { return false }
+    !more && flate.input_consumed(r) == want.len
+}
+
+fn main() {
+    let first = pattern(200000, 7)
+    let second = pattern(70001, 11)
+    fs.write_bytes("input-first", first) else |_| { assert(false); return }
+    fs.write_bytes("input-second", second) else |_| { assert(false); return }
+    var r = flate.input_file(fs.stdin(), 65536)
+    // Left inside a byte, near and across the ends of the reads, and at the end.
+    for used in [0, 1, 65527, 65528, 65529, 65535, 65536, 65537, 131071, 131072, 200000] {
+        var f = fs.open("input-first") else |_| { assert(false); return }
+        flate.input_restart(mut r, f)
+        for i in 0..used {
+            let v = flate.read_byte(mut r) else |_| { assert(false); return }
+            assert(v == first[i] as int)
+        }
+        if used < first.len {
+            let v = flate.read_bits(mut r, 3) else |_| { assert(false); return }
+            assert(v == first[used] as int & 7)
+        }
+        let more = flate.input_has_bits(mut r, 20) else |_| { assert(false); return }
+        assert(more == (used < first.len))
+        assert(flate.input_consumed(r) == (if used < first.len then used + 1 else used))
+        r.lookahead = true
+        r.watch = 1
+        r.caught = 1
+        var g = fs.open("input-second") else |_| { assert(false); return }
+        flate.input_restart(mut r, g)
+        assert(!r.lookahead && r.watch == 0 && r.caught == 0)
+        assert(gives(mut r, second))
+        fs.close(take f) else |_| {}
+        fs.close(take g) else |_| {}
+    }
+    print("PASS input-restart")
+}
