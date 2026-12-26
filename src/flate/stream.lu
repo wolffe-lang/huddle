@@ -66,6 +66,22 @@ pub fn input_bytes(data: List[byte], chunk: int) -> Input {
     input_with(fs.stdin(), false, data, chunk)
 }
 
+/// Start r over at the first byte of f, keeping only its page. What was read
+/// and not used, the place inside a byte and the signals watched for go.
+pub fn input_restart(mut r: Input, f: fs.File) {
+    r.file = f
+    r.from_file = true
+    r.at = 0
+    r.pos = 0
+    r.end = 0
+    r.bit = 0
+    r.taken = 0
+    r.ended = false
+    r.lookahead = false
+    r.watch = 0
+    r.caught = 0
+}
+
 // A signal in watch that has come ends the reading: it is kept in caught
 // and the read answers io, so whoever is writing can remove its output.
 fn heard(mut r: Input) -> bool {
