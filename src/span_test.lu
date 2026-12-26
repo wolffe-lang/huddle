@@ -1,0 +1,36 @@
+//! member: false
+//! One row alone in its program: every kind of match, against a plain copy.
+
+use flate
+
+fn main() {
+    var o = flate.output_bytes()
+    var want = List[byte]()
+    // More than a page first, so that every distance can be reached and the
+    // page has its whole length.
+    for i in 0..70000 {
+        let b = (i * 31 + (i >> 7)) as byte
+        (mut want).push(b)
+        flate.put(mut o, b) else |_| { assert(false); return }
+    }
+    var distances = List[int]()
+    for d in 1..41 { (mut distances).push(d) }
+    for d in [255, 256, 257, 32768] { (mut distances).push(d) }
+    for distance in distances {
+        for length in 3..259 {
+            // A byte of its own between matches, so that runs do not blur.
+            let b = (length * 7 + distance) as byte
+            (mut want).push(b)
+            flate.put(mut o, b) else |_| { assert(false); return }
+            for _ in 0..length {
+                let v = want[want.len - distance]
+                (mut want).push(v)
+            }
+            flate.put_back(mut o, distance, length) else |_| { assert(false); return }
+        }
+    }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.made == want.len && o.collected.len == want.len)
+    for i in 0..want.len { assert(o.collected[i] == want[i]) }
+    print("PASS match-every-span")
+}

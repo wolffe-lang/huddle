@@ -31,6 +31,7 @@ REQUIRED = {
     'input_test': ['input-restart'],
     'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back', 'member-ratio',
                     'member-next'],
+    'span_test': ['match-every-span'],
     'page_test': ['deflate-page-full'],
 }
 
