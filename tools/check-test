@@ -16,6 +16,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 REQUIRED = {
+    'behind_test': ['input-behind'],
     'cli_test': ['cli-quote-bare', 'cli-quote-empty', 'cli-quote-double', 'cli-quote-single', 'cli-quote-escapes',
                  'cli-names-exe', 'cli-names-scripts', 'cli-long-exact', 'cli-long-abbrev', 'cli-long-ambiguous',
                  'cli-digits'],

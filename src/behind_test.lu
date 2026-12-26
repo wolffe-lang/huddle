@@ -1,0 +1,31 @@
+//! member: false
+//! One row alone in its program, so that no other row hides it: a chunk read
+//! in behind bytes left over. All of it comes, in order.
+
+use std.fs
+use flate
+
+fn main() {
+    var first = List[byte]()
+    for i in 0..200000 { (mut first).push((i * 7 + (i >> 8)) as byte) }
+    fs.write_bytes("behind-input", first) else |_| { assert(false); return }
+    var r = flate.input_file(fs.stdin(), 65536)
+    // Asked for more bits than the chunk has left, at each distance from its
+    // end, the input reads the next whole chunk in behind them.
+    for early in 1..6 {
+        var f = fs.open("behind-input") else |_| { assert(false); return }
+        flate.input_restart(mut r, f)
+        for i in 0..first.len {
+            if i % 65536 == 65536 - early {
+                let more = flate.input_has_bits(mut r, 48) else |_| { assert(false); return }
+                assert(more)
+            }
+            let v = flate.read_byte(mut r) else |_| { assert(false); return }
+            assert(v == first[i] as int && flate.input_consumed(r) == i + 1)
+        }
+        let more = flate.input_more(mut r) else |_| { assert(false); return }
+        assert(!more)
+        fs.close(take f) else |_| {}
+    }
+    print("PASS input-behind")
+}
