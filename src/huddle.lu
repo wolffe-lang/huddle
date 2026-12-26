@@ -122,7 +122,13 @@ fn pass_mode(o: cli.Options) -> int {
     if o.force then gz.PASS else gz.NO_PASS
 }
 
-fn decompress_stdin(prog: str, o: cli.Options, mut page: flate.Output, mut run: Run) -> int {
+fn decompress_stdin(
+    prog: str,
+    o: cli.Options,
+    mut page: flate.Output,
+    mut input: flate.Input,
+    mut run: Run,
+) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdin()) else false)
     if terminal && !o.force {
         if !o.quiet {
@@ -133,7 +139,7 @@ fn decompress_stdin(prog: str, o: cli.Options, mut page: flate.Output, mut run: 
         }
         return 1
     }
-    var input = flate.input_file(fs.stdin(), 65536)
+    flate.input_restart(mut input, fs.stdin())
     if o.list { return list_input(prog, o, mut page, mut input, "stdin", "stdout", 0, mut run) }
     let rep = gz.decode_next(
         mut page,
@@ -348,6 +354,7 @@ fn compress_walk(
     o: cli.Options,
     dir: str,
     mut d: flate.Deflater,
+    mut input: flate.Input,
     mut read_one: bool,
     mut run: Run,
 ) -> int {
@@ -357,7 +364,9 @@ fn compress_walk(
         var s = 1
         region operand {
             let child = entry(prog, dir, e.name)
-            if child != "" { s = compress_file(prog, o, child, mut d, mut read_one, mut run) }
+            if child != "" {
+                s = compress_file(prog, o, child, mut d, mut input, mut read_one, mut run)
+            }
         }
         status = combine(status, s)
         if run.stop { break }
@@ -370,6 +379,7 @@ fn decompress_walk(
     o: cli.Options,
     dir: str,
     mut page: flate.Output,
+    mut input: flate.Input,
     mut read_one: bool,
     mut run: Run,
 ) -> int {
@@ -379,7 +389,9 @@ fn decompress_walk(
         var s = 1
         region operand {
             let child = entry(prog, dir, e.name)
-            if child != "" { s = decompress_file(prog, o, child, mut page, mut read_one, mut run) }
+            if child != "" {
+                s = decompress_file(prog, o, child, mut page, mut input, mut read_one, mut run)
+            }
         }
         status = combine(status, s)
         if run.stop { break }
@@ -392,6 +404,7 @@ fn decompress_file(
     o: cli.Options,
     given: str,
     mut page: flate.Output,
+    mut input: flate.Input,
     mut read_one: bool,
     mut run: Run,
 ) -> int {
@@ -408,7 +421,7 @@ fn decompress_file(
     if verdict != GO_ON {
         fs.close(take f) else |_| {}
         if verdict == WALK {
-            return decompress_walk(prog, o, path, mut page, mut read_one, mut run)
+            return decompress_walk(prog, o, path, mut page, mut input, mut read_one, mut run)
         }
         return verdict
     }
@@ -422,7 +435,7 @@ fn decompress_file(
         return 2
     }
     if o.list {
-        var input = flate.input_file(f, 65536)
+        flate.input_restart(mut input, f)
         var plain = plain_name(path, o)
         if plain == "" { plain = copy path }
         let s = list_input(
@@ -439,7 +452,7 @@ fn decompress_file(
         return s
     }
     if !to_file {
-        var input = flate.input_file(f, 65536)
+        flate.input_restart(mut input, f)
         // -f passes what is not a member through, to standard output or a test.
         let marker = if o.verbose then "{shown(path)}:\t" else ""
         let rep = gz.decode_next(
@@ -504,7 +517,7 @@ fn decompress_file(
         fs.close(take f) else |_| {}
         return failed
     }
-    var input = flate.input_file(f, 65536)
+    flate.input_restart(mut input, f)
     input.watch = listen_while_writing()
     let marker = if o.verbose then "{shown(path)}:\t" else ""
     let rep = gz.decode_next(
@@ -611,7 +624,13 @@ fn suffix_of(path: str, o: cli.Options) -> str {
     ""
 }
 
-fn compress_stdin(prog: str, o: cli.Options, after_file: bool, mut d: flate.Deflater) -> int {
+fn compress_stdin(
+    prog: str,
+    o: cli.Options,
+    after_file: bool,
+    mut d: flate.Deflater,
+    mut input: flate.Input,
+) -> int {
     let terminal = o.presume_tty || (io.is_terminal(fs.stdout()) else false)
     if terminal && !o.force {
         if !o.quiet {
@@ -622,7 +641,7 @@ fn compress_stdin(prog: str, o: cli.Options, after_file: bool, mut d: flate.Defl
         }
         return 1
     }
-    var input = flate.input_file(fs.stdin(), 65536)
+    flate.input_restart(mut input, fs.stdin())
     var out = flate.bits_file(fs.stdout())
     // Standard input has no time in the header, and no name until a file
     // has been read in the same run; then GNU gzip names it "stdin".
@@ -649,6 +668,7 @@ fn compress_file(
     o: cli.Options,
     path: str,
     mut d: flate.Deflater,
+    mut input: flate.Input,
     mut read_one: bool,
     mut run: Run,
 ) -> int {
@@ -661,7 +681,9 @@ fn compress_file(
     let verdict = admit(prog, o, path, info, !o.stdout)
     if verdict != GO_ON {
         fs.close(take f) else |_| {}
-        if verdict == WALK { return compress_walk(prog, o, path, mut d, mut read_one, mut run) }
+        if verdict == WALK {
+            return compress_walk(prog, o, path, mut d, mut input, mut read_one, mut run)
+        }
         return verdict
     }
     if !o.stdout && !o.force {
@@ -693,7 +715,7 @@ fn compress_file(
     let origin = gz.Origin { named: cli.keeps_name(o, true), name: base_name(path), mtime: mtime }
     if o.stdout {
         read_one = true
-        var input = flate.input_file(f, 65536)
+        flate.input_restart(mut input, f)
         var out = flate.bits_file(fs.stdout())
         let made = gz.encode_next(mut d, mut input, mut out, origin, o.level) else |_| {
             fs.close(take f) else |_| {}
@@ -722,7 +744,7 @@ fn compress_file(
         fs.close(take f) else |_| {}
         return failed
     }
-    var input = flate.input_file(f, 65536)
+    flate.input_restart(mut input, f)
     input.watch = listen_while_writing()
     var packed = flate.bits_file(w)
     var failed = false
@@ -931,13 +953,14 @@ fn main() {
     // it is done, so memory does not grow with their number.
     if compress {
         var d = gz.deflater()
+        var input = flate.input_file(fs.stdin(), 65536)
         for f in files {
             var s = 0
             region operand {
                 if f == "-" {
-                    s = compress_stdin(prog, o, read_one, mut d)
+                    s = compress_stdin(prog, o, read_one, mut d, mut input)
                 } else {
-                    s = compress_file(prog, o, f, mut d, mut read_one, mut run)
+                    s = compress_file(prog, o, f, mut d, mut input, mut read_one, mut run)
                 }
             }
             status = combine(status, s)
@@ -945,13 +968,14 @@ fn main() {
         }
     } else {
         var page = flate.output_discard()
+        var input = flate.input_file(fs.stdin(), 65536)
         for f in files {
             var s = 0
             region operand {
                 if f == "-" {
-                    s = decompress_stdin(prog, o, mut page, mut run)
+                    s = decompress_stdin(prog, o, mut page, mut input, mut run)
                 } else {
-                    s = decompress_file(prog, o, f, mut page, mut read_one, mut run)
+                    s = decompress_file(prog, o, f, mut page, mut input, mut read_one, mut run)
                 }
             }
             status = combine(status, s)
