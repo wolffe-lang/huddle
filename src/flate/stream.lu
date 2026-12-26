@@ -395,6 +395,17 @@ fn word_at(a: List[byte], i: int) -> wrapping[i64] {
 
 fn wide(b: byte) -> wrapping[i64] { b as int as wrapping[i64] }
 
+fn set_word(mut a: List[byte], i: int, v: wrapping[i64]) {
+    a[i] = v as int as byte
+    a[i + 1] = (v >> 8) as int as byte
+    a[i + 2] = (v >> 16) as int as byte
+    a[i + 3] = (v >> 24) as int as byte
+    a[i + 4] = (v >> 32) as int as byte
+    a[i + 5] = (v >> 40) as int as byte
+    a[i + 6] = (v >> 48) as int as byte
+    a[i + 7] = (v >> 56) as int as byte
+}
+
 // n bytes of an input page from index from into an output page at index at,
 // which may be the page's end while it still grows. Words once both pages
 // have their whole length, else bytes. The word loop tests both lengths and
@@ -416,14 +427,7 @@ fn page_span(mut page: List[byte], at: int, src: List[byte], from: int, n: int) 
             wide(src[s + 5]) << 40 |
             wide(src[s + 6]) << 48 |
             wide(src[s + 7]) << 56
-        page[d] = v as int as byte
-        page[d + 1] = (v >> 8) as int as byte
-        page[d + 2] = (v >> 16) as int as byte
-        page[d + 3] = (v >> 24) as int as byte
-        page[d + 4] = (v >> 32) as int as byte
-        page[d + 5] = (v >> 40) as int as byte
-        page[d + 6] = (v >> 48) as int as byte
-        page[d + 7] = (v >> 56) as int as byte
+        set_word(mut page, d, v)
         i += 8
     }
     while i < n {
