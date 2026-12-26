@@ -12,7 +12,8 @@ check reads the machine code. Each path below must hold a wide copy loop:
       no call, and no store of a single byte,
 
 where both addresses are base + index with scale 1 (a list of integers is
-walked with scale 8, so its loops do not count). A path whose function was
+walked with scale 8, so its loops do not count). A match that repeats its
+last few bytes is a run: its loop only stores the word. A path whose function was
 inlined is looked for in the functions that call it.
 
     tools/copy-code [--bin PATH]
@@ -26,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PATHS = [('copy-code-input', ['page_in', 'refill']),
          ('copy-code-ring', ['read_ahead', 'greedy', 'lazy']),
          ('copy-code-stored-read', ['page_span', 'put_from']),
-         ('copy-code-stored-write', ['emit_ring', 'write_stored'])]
+         ('copy-code-stored-write', ['emit_ring', 'write_stored']),
+         ('copy-code-match', ['match_span', 'put_back', 'compressed']),
+         ('copy-code-run', ['match_span', 'put_back', 'compressed'])]
 ADDRESS = r'-?(?:0x[0-9a-f]+)?\(%r\w+,\s?%r\w+(?:,\s?1)?\)'
 WORD = r'%(?:r[abcd]x|r[sd]i|rbp|r8|r9|r1[0-5]|xmm\d+)'
 MOVE = r'mov(?:q|abs|ups|aps|dqu|dqa|upd|apd)?'
@@ -54,8 +57,8 @@ def functions(binary):
     return found
 
 
-def wide_loop(body):
-    """The first loop of body that moves words as described, as text, or ''."""
+def wide_loop(body, run=False):
+    """The first loop of body that moves words as described, or for a run only stores them, as text, or ''."""
     index = {address: n for n, (address, _) in enumerate(body)}
     loops = []
     for n, (address, text) in enumerate(body):
@@ -65,6 +68,11 @@ def wide_loop(body):
     for start, end in sorted(loops, key=lambda loop: loop[1] - loop[0]):
         lines = [text for _, text in body[start:end + 1]]
         if any(text.startswith('call') or BYTE_STORE.match(text) for text in lines):
+            continue
+        if run:
+            stores = [text for text in lines if STORE.match(text)]
+            if stores and not any(LOAD.match(text) for text in lines):
+                return '%s; loop of %d at %x' % (stores[0], len(lines), body[start][0])
             continue
         for n, text in enumerate(lines):
             load = LOAD.match(text)
@@ -87,7 +95,7 @@ def main():
     failed = 0
     for row, names in PATHS:
         present = [name for name in names if name in found]
-        seen = [(name, wide_loop(body)) for name in present for body in found[name]]
+        seen = [(name, wide_loop(body, row == 'copy-code-run')) for name in present for body in found[name]]
         good = [name + ': ' + loop for name, loop in seen if loop]
         if good:
             print('PASS %s %s' % (row, good[0]))
