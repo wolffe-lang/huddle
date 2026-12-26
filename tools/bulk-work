@@ -55,6 +55,21 @@ fn deflate_data(mut d: flate.Deflater) -> (int, int) {
     (if r.pushed > 0 then r.pushed else r.buf.len, w.emits)
 }
 
+// The bytes of the last page that were copied out before they were written.
+fn deflate_file(mut d: flate.Deflater) {
+    var f = fs.open("data") else |_| { assert(false); return }
+    var g = fs.create("packed") else |_| { assert(false); return }
+    var r = flate.input_file(f, 65536)
+    var w = flate.bits_file(g)
+    let _ = flate.deflate_next(mut d, mut r, mut w, flate.effort(1)) else |_| { assert(false); return }
+    flate.bits_flush(mut w) else |_| { assert(false); return }
+    fs.close(take f) else |_| {}
+    fs.close(take g) else |_| {}
+    assert(w.made % 65536 != 0)
+    assert((fs.size("packed") else 0) == w.made)
+    print("TAIL {w.sliced}")
+}
+
 fn main() {
     inflate_stored(1)
     inflate_stored(65535)
@@ -66,8 +81,15 @@ fn main() {
     let before = d.win.trips
     let (pushed, emits) = deflate_data(mut d)
     print("DEFLATE {pushed} {d.win.trips - before} {emits}")
+    deflate_file(mut d)
 }
 '''.replace('SIZE', str(SIZE))
+WRITE = '''
+fn counted_write(mut count: int, mut f: fs.File, part: List[byte]) -> () ! {invalid, io} {
+    count += part.len
+    fs.write_chunk(mut f, part)?
+}
+'''
 READ = '''
 fn counted_read(mut count: int, mut f: fs.File, mut buf: List[byte], max: int) -> int ! {eof, io} {
     let n = fs.read_into(mut f, mut buf, max)?
@@ -115,10 +137,13 @@ def build(work, release):
     stream = stream.replace('fs.read_into(', 'counted_read(mut r.pushed, ') + READ
     (work / 'flate/stream.lu').write_text(stream)
     deflate = (work / 'flate/deflate.lu').read_text()
-    deflate = fields(deflate, 'BitOutput', True, 'emits')
+    deflate = fields(deflate, 'BitOutput', True, 'emits', 'sliced')
     deflate = fields(deflate, 'Window', False, 'trips')
     deflate = trips(deflate, 'read_ahead', 'win.trips')
     deflate = entry(deflate, 'fn emit(', 'w.emits')
+    if deflate.count('fs.write_chunk(mut w.file, w.buf)') != 1:
+        raise ValueError('page write changed')
+    deflate = re.sub(r'fs\.write_chunk\(mut w\.file, (?!w\.buf\))', 'counted_write(mut w.sliced, mut w.file, ', deflate) + WRITE
     (work / 'flate/deflate.lu').write_text(deflate)
     (work / 'probe.lu').write_text(PROBE)
     (work / 'data').write_bytes(random.Random(5).randbytes(SIZE))
@@ -135,10 +160,10 @@ def main():
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
         said = build(Path(tmp), release)
-    found = re.fullmatch(r'STORED 1 (\d+) (\d+)\nSTORED 65535 (\d+) (\d+)\nDEFLATE (\d+) (\d+) (\d+)\n', said)
+    found = re.fullmatch(r'STORED 1 (\d+) (\d+)\nSTORED 65535 (\d+) (\d+)\nDEFLATE (\d+) (\d+) (\d+)\nTAIL (\d+)\n', said)
     if not found:
         raise ValueError('missing work counts: %r' % said)
-    puts1, reads1, puts, reads, pushed, ring, emits = map(int, found.groups())
+    puts1, reads1, puts, reads, pushed, ring, emits, tail = map(int, found.groups())
     words = SIZE // 8 + 64
     # Each block's header takes 5 bytes: 3 bits padded to a byte, LEN and NLEN.
     data = max(0, emits - 5 * -(-SIZE // 8192))
@@ -148,7 +173,8 @@ def main():
             ('input-push-work', 0 < pushed <= words, pushed, 'at most %d' % words),
             ('ring-copy-work', 0 < ring <= words, ring, 'at most %d' % words),
             ('stored-read-work', puts <= 16 and reads <= 16, '%d puts %d reads' % (puts, reads), 'at most 16 of each'),
-            ('stored-write-work', emits > 0 and data <= 64, data, 'at most 64')):
+            ('stored-write-work', emits > 0 and data <= 64, data, 'at most 64'),
+            ('output-tail-work', tail == 0, tail, '0 bytes copied')):
         print('%s %s got=%s want=%s' % ('PASS' if good else 'FAIL', name, got, want))
         failed += not good
     return int(failed != 0)
