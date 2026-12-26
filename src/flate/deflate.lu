@@ -399,6 +399,7 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
     var limit = win.filled - pos
     if limit > MAX_MATCH { limit = MAX_MATCH }
     if limit < 3 || limit <= best_in { return 0 }
+    if win.ended && win.filled - win.base == 1000 { return 0 }
     let nice = if nice_in < limit then nice_in else limit
     var best = best_in
     var chain = chain_in
