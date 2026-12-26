@@ -281,9 +281,14 @@ pub fn put(mut o: Output, b: byte) -> () ! {io} {
     if o.used == 65536 { output_flush(mut o)? }
 }
 
+// n bytes again from distance back. The first page grows a byte at a time.
+// Later the page has its whole length, and what is long enough moves by
+// words: a copy when the word lies clear of the bytes just written, a run
+// when it only repeats the last 1, 2 or 4. The word loops test the length
+// and constant bounds each time round, as page_span does and for its reason.
+// Bytes go forward one at a time else, since a match may read what it has
+// just written. No byte is stored twice.
 fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
-    // Grow only on the first page. Copy forward in both cases: when the
-    // distance is short the match reads bytes it has just written.
     if start == buf.len {
         let from = start - distance
         for i in 0..n {
@@ -292,9 +297,70 @@ fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
         }
     } else {
         let from = start + 65536 - distance
-        for i in 0..n {
+        var i = 0
+        if distance >= 32 || distance & 7 == 0 {
+            while i + 8 <= n {
+                if buf.len < 65536 { break }
+                let d = start + i
+                let s = from + i & 65535
+                if d < 0 || d > 65528 || s > 65528 { break }
+                let v = wide(buf[s]) |
+                    wide(buf[s + 1]) << 8 |
+                    wide(buf[s + 2]) << 16 |
+                    wide(buf[s + 3]) << 24 |
+                    wide(buf[s + 4]) << 32 |
+                    wide(buf[s + 5]) << 40 |
+                    wide(buf[s + 6]) << 48 |
+                    wide(buf[s + 7]) << 56
+                buf[d] = v as int as byte
+                buf[d + 1] = (v >> 8) as int as byte
+                buf[d + 2] = (v >> 16) as int as byte
+                buf[d + 3] = (v >> 24) as int as byte
+                buf[d + 4] = (v >> 32) as int as byte
+                buf[d + 5] = (v >> 40) as int as byte
+                buf[d + 6] = (v >> 48) as int as byte
+                buf[d + 7] = (v >> 56) as int as byte
+                i += 8
+            }
+        } else if n >= 16 && (distance == 1 || distance == 2 || distance == 4) {
+            // The pattern once, then a product that repeats it through the
+            // word. Turned by its own length the word is itself again; the
+            // loop turns it all the same, because the compiler takes a word
+            // that stands still apart and stores its bytes one by one.
+            var one = wide(buf[from & 65535])
+            var times: int = 72340172838076673
+            if distance >= 2 {
+                one = one | wide(buf[from + 1 & 65535]) << 8
+                times = 281479271743489
+            }
+            if distance == 4 {
+                one = one | wide(buf[from + 2 & 65535]) << 16 | wide(buf[from + 3 & 65535]) << 24
+                times = 4294967297
+            }
+            var v = one * times as wrapping[i64]
+            let turn = 8 * distance as wrapping[i64]
+            let rest = 64 - turn
+            let low = ((1 << 8 * distance) - 1) as wrapping[i64]
+            while i + 8 <= n {
+                if buf.len < 65536 { break }
+                let d = start + i
+                if d < 0 || d > 65528 { break }
+                buf[d] = v as int as byte
+                buf[d + 1] = (v >> 8) as int as byte
+                buf[d + 2] = (v >> 16) as int as byte
+                buf[d + 3] = (v >> 24) as int as byte
+                buf[d + 4] = (v >> 32) as int as byte
+                buf[d + 5] = (v >> 40) as int as byte
+                buf[d + 6] = (v >> 48) as int as byte
+                buf[d + 7] = (v >> 56) as int as byte
+                v = v << turn | v >> rest & low
+                i += 8
+            }
+        }
+        while i < n {
             let b = buf[from + i & 65535]
             buf[start + i] = b
+            i += 1
         }
     }
 }
