@@ -113,13 +113,12 @@ pub fn pad_byte(mut w: BitOutput) -> () ! {io} {
 pub fn bits_flush(mut w: BitOutput) -> () ! {io} {
     if w.fill == 0 { return }
     if w.to_file {
-        // A whole page needs no slice.
-        if w.fill == w.buf.len {
-            fs.write_chunk(mut w.file, w.buf) else |_| { return io }
-        } else {
-            let part = w.buf[0..w.fill]
-            fs.write_chunk(mut w.file, part) else |_| { return io }
+        // The last page is cut to what it holds and written whole: a slice
+        // would be a second copy beside the one the write itself makes.
+        while w.buf.len > w.fill {
+            let _ = (mut w.buf).pop() else |_| { break }
         }
+        fs.write_chunk(mut w.file, w.buf) else |_| { return io }
     } else if w.keep {
         for i in 0..w.fill { (mut w.collected).push(w.buf[i]) }
     }
