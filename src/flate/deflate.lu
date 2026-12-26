@@ -415,7 +415,7 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
             // the compiler makes one load of each; tools/search-code reads
             // the binary for it. A word across the ring's end is left to
             // the single bytes below.
-            while alike && n + 8 <= limit {
+            while alike && n + 8 <= limit && n < nice_in >> 3 {
                 let a = cand + n & RING_MASK
                 let b = pos + n & RING_MASK
                 if win.ring.len < 131072 || a > 131064 || b > 131064 { break }
