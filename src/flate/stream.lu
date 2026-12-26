@@ -74,7 +74,6 @@ pub fn input_restart(mut r: Input, f: fs.File) {
     r.at = 0
     r.pos = 0
     r.end = 0
-    r.bit = 0
     r.taken = 0
     r.ended = false
     r.lookahead = false
