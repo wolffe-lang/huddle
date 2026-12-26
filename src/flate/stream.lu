@@ -441,7 +441,13 @@ fn page_span(mut page: List[byte], at: int, src: List[byte], from: int, n: int) 
 pub fn put_from(mut o: Output, mut r: Input, length: int) -> () ! ReadErrors {
     var left = length
     while left > 0 {
-        if !input_more(mut r)? { return truncated }
+        if !input_more(mut r)? {
+            if left < length {
+                o.used -= 1
+                o.made -= 1
+            }
+            return truncated
+        }
         var n = r.end - r.pos
         if n > left { n = left }
         if n > 65536 - o.used { n = 65536 - o.used }
