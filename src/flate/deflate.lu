@@ -447,6 +447,7 @@ fn longest(mut win: Window, pos: int, best_in: int, chain_in: int, nice_in: int)
                 win.ring[cand + n & RING_MASK] == win.ring[pos + n & RING_MASK] {
                 n += 1
             }
+            if n == 257 { n = 256 }
             if n > best {
                 best = n
                 win.distance = pos - cand
