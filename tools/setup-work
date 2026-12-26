@@ -3,7 +3,7 @@
 
 The copy reports the loop trips of each function that builds what a stream
 starts from: the match window and the symbol tables (deflate) and the CRC-32
-table. The shipping command has no counters. Setup belongs to the run, not
+table; and each input page made. The shipping command has no counters. Setup belongs to the run, not
 to each file, and a small file must not pay for a full ring. The parity row
 holds the other side: files compressed in one run give the bytes each gives
 alone, so nothing may pass from one file's stream to the next.
@@ -40,11 +40,22 @@ def count(source, name, result):
     return source[:start] + '\n'.join([head, '    var trips = 0'] + lines) + source[end:]
 
 
+def told(source, name, label):
+    """The function with one report each time it is called."""
+    start = source.index('\nfn %s(' % name) + 1
+    head, rest = source[start:].split(' {\n', 1)
+    if '\n}' in head:
+        raise ValueError('setup function changed: ' + name)
+    return source[:start] + head + ' {\n    eprint("SETUP %s 1")\n' % label + rest
+
+
 def build(work, release):
     shutil.copytree(ROOT / 'src', work / 'src', ignore=shutil.ignore_patterns('*_test.lu'))
     for path, name, result in SETUPS:
         source = work / 'src' / path
         source.write_text(count(source.read_text(), name, result))
+    stream = work / 'src/flate/stream.lu'
+    stream.write_text(told(stream.read_text(), 'input_with', 'page'))
     env = dict(os.environ, SHELL='/bin/sh', HOME=str(work), TMPDIR=str(work), WOLF_STD=str(ROOT / '.wolf-bin/std'))
     flags = ['--release'] if release else []
     subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'src/huddle.lu', '-o', 'counted'],
@@ -109,6 +120,9 @@ def main():
         back, table, _ = setups('-d', '-c', *(name + '.gz' for name in names))
         if back != b''.join(made[name] for name in names):
             raise ValueError('the counted command did not give its inputs back')
+        pages = many['page'], walk['page'], table['page']
+        rows.append(('input-page-once', '%d compressing, %d under -r, %d decompressing' % pages, '1 each',
+                     pages == (1, 1, 1)))
         rows.append(('decompress-crc-table-once', '%d tables' % table['table'], 'at most 1', table['table'] <= 1))
     for name, got, want, good in rows:
         print('%s %s got=%s want=%s' % ('PASS' if good else 'FAIL', name, got, want))
