@@ -298,7 +298,7 @@ fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
     } else {
         let from = start + 65536 - distance
         var i = 0
-        if distance >= 32 || distance & 7 == 0 {
+        if distance >= 32 || distance & 7 == 0 || distance == 7 {
             while i + 8 <= n {
                 if buf.len < 65536 { break }
                 let d = start + i
