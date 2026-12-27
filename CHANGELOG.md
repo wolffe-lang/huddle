@@ -11,6 +11,13 @@
   large text and source files take 80 to 91% of 0.1.1's processor time, and
   very repetitive data 45 to 68%. Random bytes gain about 5%, none of it from
   this change. The compressed bytes are the same at every level.
+- Reading files, filling the match window, stored blocks, long matches and
+  runs now move eight bytes at a time, and one input page serves a whole run.
+  On the fixed Linux workloads this takes 69 to 75% off decompressing random
+  bytes, 45 to 51% off decompressing very repetitive data, 23 to 31% off
+  compressing it, and 1 to 13% off everything else but files of 2 KB. Peak
+  memory is no higher, and up to 236 KiB lower when decompressing. The
+  compressed bytes are the same at every level.
 
 ## 0.1.1 — 2026-12-18
 
