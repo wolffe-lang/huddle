@@ -1,0 +1,81 @@
+//! member: false
+//! One row alone in its program: streams that end too soon or hold a wrong
+//! bit. What they hand on, how much they made and how they ended is one sum,
+//! taken before matches could write past their end.
+
+use flate
+
+fn text(n: int) -> List[byte] {
+    let words = [
+        "page",
+        "match",
+        "window",
+        "a",
+        "of",
+        "the",
+        "distance",
+        "byte",
+        "and",
+        "length",
+        "code",
+        "is",
+        "in",
+        "stream",
+        "to",
+        "literal",
+    ]
+    var out = List[byte]()
+    var x = 11
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let w = words[x >> 16 & 15]
+        for b in w.bytes() { (mut out).push(b) }
+        (mut out).push((if x >> 21 & 15 == 0 then 10 else 32) as byte)
+    }
+    out
+}
+
+// How the stream ended (0 whole, 1 cut, 2 wrong, 3 not read), with the sum
+// of what it handed on and the count of what it made worked in.
+fn outcome(stream: List[byte]) -> int {
+    var r = flate.input_bytes(stream, 65536)
+    var o = flate.output_bytes()
+    var how = 0
+    flate.inflate(mut r, mut o) else |e| match e {
+        truncated => { how = 1 },
+        invalid => { how = 2 },
+        io => { how = 3 },
+    }
+    if how == 0 {
+        flate.output_flush(mut o) else |_| { return -1 }
+    } else {
+        flate.output_flush_window(mut o) else |_| { return -1 }
+    }
+    let sum = flate.crc32(o.collected) as int
+    (sum ^ o.made * 8 + how) & 4294967295
+}
+
+fn main() {
+    let data = text(150000)
+    var input = flate.input_bytes(data, 65536)
+    var out = flate.bits_bytes()
+    let _ = flate.deflate(mut input, mut out, 6) else |_| { assert(false); return }
+    flate.bits_flush(mut out) else |_| { assert(false); return }
+    let stream = out.collected
+    var sum = outcome(stream)
+    var cut = 5
+    while cut < stream.len {
+        region trial {
+            sum = sum * 31 + outcome(stream[0..cut]) & 4294967295
+            var bad = copy stream
+            bad[cut] = (bad[cut] as int ^ 1 << cut % 8) as byte
+            sum = sum * 31 + outcome(bad) & 4294967295
+        }
+        cut += 307
+    }
+    if sum != 2002838208 {
+        print("streams gave {sum}")
+        assert(false)
+    }
+    print("PASS match-cut-streams")
+}
