@@ -191,7 +191,8 @@ records and checks its installed binary digest. The hosted job caches that
 stage by the source pin and build recipe; it is not the Linux container's
 separately pinned build.
 
-`tools/prefix-work` counts Huffman lookups and single-bit reads in a
+`tools/prefix-work` counts Huffman lookups, loads from the input page (at most
+one for each literal or match of a text) and single-bit reads in a
 separate build. Inflate can resolve a short code from two buffered bytes
 without another read. Long codes and chunk boundaries still use the bit
 reader. The probe checks the decoded bytes and the exact position left for
