@@ -1,0 +1,39 @@
+//! member: false
+//! One row alone in its program: whatever a short match writes past its end,
+//! the oldest bytes a distance can still reach stay what they were.
+
+use flate
+
+fn main() {
+    var o = flate.output_bytes()
+    var want = List[byte]()
+    for i in 0..70000 {
+        let b = (i * 41 + (i >> 7)) as byte
+        (mut want).push(b)
+        flate.put(mut o, b) else |_| { assert(false); return }
+    }
+    let distances = [8, 9, 13, 16, 31, 32, 300, 31999]
+    // Each round moves on by an uneven step, several times round the page.
+    for i in 0..6000 {
+        let distance = distances[i % 8]
+        let length = 3 + i / 8 % 7
+        let b = (i * 13 + 5) as byte
+        (mut want).push(b)
+        flate.put(mut o, b) else |_| { assert(false); return }
+        for _ in 0..length {
+            let v = want[want.len - distance]
+            (mut want).push(v)
+        }
+        flate.put_back(mut o, distance, length) else |_| { assert(false); return }
+        // The oldest byte in reach and the 40 after it.
+        for _ in 0..41 {
+            let v = want[want.len - 32768]
+            (mut want).push(v)
+        }
+        flate.put_back(mut o, 32768, 41) else |_| { assert(false); return }
+    }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.made == want.len && o.collected.len == want.len)
+    for i in 0..want.len { assert(o.collected[i] == want[i]) }
+    print("PASS match-history")
+}
