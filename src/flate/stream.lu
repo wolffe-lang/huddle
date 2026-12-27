@@ -282,12 +282,14 @@ pub fn put(mut o: Output, b: byte) -> () ! {io} {
 }
 
 // n bytes again from distance back. The first page grows a byte at a time.
-// Later the page has its whole length, and what is long enough moves by
-// words: a copy when the word lies clear of the bytes just written, a run
-// when it only repeats the last 1, 2 or 4. The word loops test the length
-// and constant bounds each time round, as page_span does and for its reason.
-// Bytes go forward one at a time else, since a match may read what it has
-// just written. No byte is stored twice.
+// Later the page has its whole length, and a match moves by words: a copy
+// from 8 back or more, a run when it only repeats the last 1, 2 or 4 bytes.
+// The word loops test the length and constant bounds each time round, as
+// page_span does and for its reason. A copy's last word may store up to 7
+// bytes past the match, inside the page: those were made 65529 bytes ago or
+// more, no distance reaches them, and they are written again before the page
+// is sent. Bytes go forward one at a time else, since a match may read what
+// it has just written.
 fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
     if start == buf.len {
         let from = start - distance
@@ -298,8 +300,8 @@ fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
     } else {
         let from = start + 65536 - distance
         var i = 0
-        if distance >= 32 || distance & 7 == 0 {
-            while i + 8 <= n {
+        if distance >= 8 {
+            while i < n {
                 if buf.len < 65536 { break }
                 let d = start + i
                 let s = from + i & 65535
