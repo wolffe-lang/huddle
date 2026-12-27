@@ -230,7 +230,8 @@ path must move words, not single bytes, and the last page of output must
 be written without a copy of it first. A count cannot see what one round
 costs, so on Linux `tools/copy-code` reads the release binary: each path
 must hold a loop that loads eight or sixteen bytes and stores the same
-register, with no call and no single-byte store inside it.
+register, with no call and no single-byte store inside it. The reader
+of coded blocks must load its next eight bytes in one move.
 
 `tools/file-memory` compares the peak for 500 small files with the peak
 for one file that fills every buffer, compressing, decompressing, testing,

@@ -16,6 +16,10 @@ walked with scale 8, so its loops do not count). A match that repeats its
 last few bytes is a run: its loop only stores the word. A path whose function was
 inlined is looked for in the functions that call it.
 
+copy-code-bits is the reader of coded blocks: inside a loop it must load its
+next eight bytes in one move and shift that register up to join the bits in
+hand. Eight single loads would be shifted by constants instead.
+
     tools/copy-code [--bin PATH]
 """
 import argparse
@@ -35,6 +39,7 @@ WORD = r'%(?:r[abcd]x|r[sd]i|rbp|r8|r9|r1[0-5]|xmm\d+)'
 MOVE = r'mov(?:q|abs|ups|aps|dqu|dqa|upd|apd)?'
 LOAD = re.compile(r'%s\s+%s,\s?(%s)$' % (MOVE, ADDRESS, WORD))
 STORE = re.compile(r'%s\s+(%s),\s?%s$' % (MOVE, WORD, ADDRESS))
+SHIFT = r'shl(?:q?\s+%%cl,\s?%s|xq?\s+%%\w+,\s?%s,\s?%%\w+)$'
 BYTE_STORE = re.compile(r'movb\s+\S+,\s?.*\(|mov\s+(?:%[abcd][lh]|%[sd]il|%bpl|%r\d+b),\s?.*\(')
 LINE = re.compile(r'\s*([0-9a-f]+):\s+(\S.*?)\s*(?:#.*)?$')
 
@@ -84,6 +89,28 @@ def wide_loop(body, run=False):
     return ''
 
 
+
+def word_of_bits(body):
+    """A word loaded inside a loop and then shifted by a count, as text, or ''."""
+    index = {address: n for n, (address, _) in enumerate(body)}
+    loops = []
+    for n, (_, text) in enumerate(body):
+        jump = re.match(r'j[a-z]+ (?:0x)?([0-9a-f]+)\b', text)
+        if jump and index.get(int(jump[1], 16), n + 1) <= n:
+            loops.append((index[int(jump[1], 16)], n))
+    for n, (address, text) in enumerate(body):
+        load = LOAD.match(text)
+        if not load or not any(start <= n <= end for start, end in loops):
+            continue
+        name = re.escape(load[1])
+        for _, later in body[n + 1:n + 9]:
+            if later.startswith(('call', 'j')):
+                break
+            if re.match(SHIFT % (name, name), later):
+                return '%s; %s; at %x' % (text, later, address)
+    return ''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--bin', type=Path, default=ROOT / 'target/release/huddle')
@@ -102,6 +129,10 @@ def main():
         else:
             print('FAIL %s no wide copy loop in %s' % (row, ', '.join(present) or 'any of its functions'))
             failed += 1
+    seen = [(name, word_of_bits(body)) for name in ('quick', 'compressed') for body in found.get(name, [])]
+    good = [name + ': ' + word for name, word in seen if word]
+    print('PASS copy-code-bits ' + good[0] if good else 'FAIL copy-code-bits no word of bits in one move')
+    failed += not good
     return int(failed != 0)
 
 
