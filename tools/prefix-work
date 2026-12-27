@@ -119,7 +119,7 @@ def instrument(work):
         at = inflate.index('fn ' + fn + '(')
         inflate = insert(inflate, inflate[at:inflate.index('\n', at)], '\n    r.slow += 1')
     # Exclude the code-length alphabet, which is not on the data path.
-    inflate = after(inflate, 'let look = if fixed then 7 else lt.look', 'r.slow = 0; r.bits = 0', 1)
+    inflate = after(inflate, 'let look = if fixed then ', 'r.slow = 0; r.bits = 0', 1)
     inflate = after(inflate, 'let pair = r.buf[', 'r.loads += 2', 1)
     inflate = after(inflate, 'let entry = root[key]', 'r.peeks += 1', 1)
     inflate = after(inflate, 'r.bit = end & 7', 'r.hits += 1', 1)
