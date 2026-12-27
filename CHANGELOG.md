@@ -18,6 +18,11 @@
   compressing it, and 1 to 13% off everything else but files of 2 KB. Peak
   memory is no higher, and up to 236 KiB lower when decompressing. The
   compressed bytes are the same at every level.
+- Copying a match during decompression may store up to 7 bytes past its end,
+  where the next bytes go anyway, so a short match takes one move. On the
+  fixed Linux workloads this takes another 16 to 18% off decompressing,
+  testing and listing text, source code and mixed data. Many small files,
+  random bytes and compression are unchanged, and so are memory and output.
 
 ## 0.1.1 — 2026-12-18
 
