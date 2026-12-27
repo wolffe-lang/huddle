@@ -27,6 +27,7 @@ REQUIRED = {
                      'deflate-long-run', 'deflate-empty', 'deflate-next', 'deflate-window-edge',
                      'deflate-match-positions', 'deflate-match-golden'],
     'edge_test': ['match-page-end'],
+    'every_cut_test': ['inflate-every-cut'],
     'history_test': ['match-history'],
     'inflate_test': ['inflate-matches-den', 'inflate-splits', 'inflate-window', 'inflate-count',
                      'inflate-leaves-trailer', 'inflate-truncated', 'inflate-invalid', 'inflate-fixed',

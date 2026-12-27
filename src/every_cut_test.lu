@@ -1,0 +1,91 @@
+//! member: false
+//! One row alone in its program: forty short streams, whole and cut at every
+//! byte, read in chunks of several sizes. What each hands on, how much it
+//! made, how it ended and, when whole, where the reader stands after it make
+//! one sum, taken before inflate read its input by words.
+
+use flate
+
+fn data(which: int) -> List[byte] {
+    let words = ["bit", "code", "a", "of", "stream", "table", "the", "length"]
+    var out = List[byte]()
+    var x = which * 7919 + 11
+    let n = 30 + which * 9
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let v = x >> 16 & 255
+        if which % 4 == 0 {
+            for b in words[v & 7].bytes() { (mut out).push(b) }
+            (mut out).push(32 as byte)
+        } else if which % 4 == 1 {
+            (mut out).push(v as byte)
+        } else if which % 4 == 2 {
+            for _ in 0..v & 63 { (mut out).push((97 + (v & 3)) as byte) }
+        } else {
+            (mut out).push((97 + (v & 15) * (v >> 4) / 15) as byte)
+        }
+    }
+    out
+}
+
+fn packed(plain: List[byte], level: int) -> List[byte] {
+    var r = flate.input_bytes(plain, 65536)
+    var w = flate.bits_bytes()
+    let _ = flate.deflate(mut r, mut w, level) else |_| { assert(false); return List[byte]() }
+    flate.bits_flush(mut w) else |_| { assert(false) }
+    w.collected
+}
+
+// The sum of one reading: 0 whole, 1 cut, 2 wrong, 3 not read.
+fn outcome(stream: List[byte], chunk: int, look: bool) -> int {
+    var r = flate.input_bytes(stream, chunk)
+    r.lookahead = look
+    var o = flate.output_bytes()
+    var how = 0
+    flate.inflate(mut r, mut o) else |e| match e {
+        truncated => { how = 1 },
+        invalid => { how = 2 },
+        io => { how = 3 },
+    }
+    flate.output_flush(mut o) else |_| { return -1 }
+    var sum = flate.crc32(o.collected) as int
+    sum = sum * 31 + o.made * 4 + how & 4294967295
+    if how == 0 {
+        sum = sum * 31 + flate.input_consumed(r) * 8 + r.bit & 4294967295
+        flate.align(mut r)
+        for _ in 0..2 {
+            let b = flate.read_byte(mut r) else |_| { 256 }
+            sum = sum * 31 + b & 4294967295
+        }
+    }
+    sum
+}
+
+fn main() {
+    var sum = 0
+    var whole = 0
+    for which in 0..40 {
+        let plain = data(which)
+        var stream = packed(plain, 1 + which % 3 * 4)
+        (mut stream).push(42 as byte)
+        (mut stream).push(238 as byte)
+        for cut in 0..stream.len + 1 {
+            region trial {
+                let part = stream[0..cut]
+                for chunk in [1, 7, 8, 9, 65536] {
+                    for look in [false, true] {
+                        let one = outcome(part, chunk, look)
+                        sum = sum * 31 + one & 4294967295
+                        if one >= 0 && cut == stream.len { whole += 1 }
+                    }
+                }
+            }
+        }
+    }
+    assert(whole == 400)
+    if sum != 2475417176 {
+        print("streams gave {sum}")
+        assert(false)
+    }
+    print("PASS inflate-every-cut")
+}
