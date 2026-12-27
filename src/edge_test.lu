@@ -1,0 +1,52 @@
+//! member: false
+//! One row alone in its program: short matches around the end of the page,
+//! where a word that runs past its match would leave the page.
+
+use flate
+
+// A match, in the output and in a plain copy of what it should be.
+fn both(mut o: flate.Output, mut want: List[byte], distance: int, length: int) {
+    for _ in 0..length {
+        let v = want[want.len - distance]
+        (mut want).push(v)
+    }
+    flate.put_back(mut o, distance, length) else |_| { assert(false); return }
+    assert(o.buf.len <= 65536)
+}
+
+fn main() {
+    var o = flate.output_bytes()
+    var want = List[byte]()
+    for i in 0..66000 {
+        let b = (i * 37 + (i >> 8)) as byte
+        (mut want).push(b)
+        flate.put(mut o, b) else |_| { assert(false); return }
+    }
+    for distance in [8, 31998] {
+        for length in [3, 5, 6, 7, 8, 9, 15, 16, 17, 24] {
+            for past in [-12, -7, -3, -1, 0, 1, 2, 5, 7, 8] {
+                // On to where the match will end this far past the page's end.
+                var gap = 65536 + past - length - o.used
+                while gap > 0 {
+                    let n = if gap > 258 then 258 else gap
+                    if n < 3 {
+                        let b = gap as byte
+                        (mut want).push(b)
+                        flate.put(mut o, b) else |_| { assert(false); return }
+                        gap -= 1
+                    } else {
+                        both(mut o, mut want, 1000, n)
+                        gap -= n
+                    }
+                }
+                both(mut o, mut want, distance, length)
+                // And one that begins in the new page.
+                both(mut o, mut want, 40, 11)
+            }
+        }
+    }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.made == want.len && o.collected.len == want.len)
+    for i in 0..want.len { assert(o.collected[i] == want[i]) }
+    print("PASS match-page-end")
+}
