@@ -193,9 +193,9 @@ separately pinned build.
 
 `tools/prefix-work` counts Huffman lookups, loads from the input page (at most
 one for each literal or match of a text) and single-bit reads in a
-separate build. Inflate can resolve a short code from two buffered bytes
-without another read. Long codes and chunk boundaries still use the bit
-reader. The probe checks the decoded bytes and the exact position left for
+separate build. Inflate takes its codes from a word of eight buffered bytes,
+or from two near the end of a chunk or page. Longer codes and chunk
+boundaries still use the bit reader. The probe checks the decoded bytes and the exact position left for
 the trailer at every chunk size. The command oracle's `prefix-` cases
 compare every cut of four small members with GNU gzip, including a pair
 of 15-bit codes and a one-symbol tree with no distances.
