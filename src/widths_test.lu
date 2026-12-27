@@ -1,0 +1,190 @@
+//! member: false
+//! One row alone in its program: blocks made by hand so that every length
+//! code, literals and the end code take every width from 1 to 15 bits, and so
+//! does every distance code, each with its smallest and its largest extra
+//! bits. What inflate makes is held to a plain model kept beside the stream.
+
+use flate
+
+struct Bits {
+    out: List[byte],
+    hold: int,
+    n: int,
+}
+
+fn put_bits(mut b: Bits, value: int, width: int) {
+    for i in 0..width {
+        b.hold = b.hold | (value >> i & 1) << b.n
+        b.n += 1
+        if b.n == 8 {
+            (mut b.out).push(b.hold as byte)
+            b.hold = 0
+            b.n = 0
+        }
+    }
+}
+
+// A code goes highest bit first (RFC 1951 §3.1.1).
+fn put_code(mut b: Bits, code: int, width: int) {
+    for i in 0..width { put_bits(mut b, code >> width - 1 - i, 1) }
+}
+
+fn to_byte(mut b: Bits) {
+    while b.n != 0 { put_bits(mut b, 0, 1) }
+}
+
+// RFC 1951 §3.2.2: the code of each symbol from the widths alone.
+fn codes(widths: List[int]) -> List[int] {
+    var out = List[int]()
+    for _ in 0..widths.len { (mut out).push(0) }
+    var code = 0
+    for n in 1..16 {
+        for i in 0..widths.len {
+            if widths[i] == n {
+                out[i] = code
+                code += 1
+            }
+        }
+        code *= 2
+    }
+    out
+}
+
+fn zeros(n: int) -> List[int] {
+    var out = List[int]()
+    for _ in 0..n { (mut out).push(0) }
+    out
+}
+
+fn length_bits(i: int) -> int { if i < 8 || i == 28 then 0 else i / 4 - 1 }
+
+fn length_least(i: int) -> int {
+    var at = 3
+    for k in 0..i { at += 1 << length_bits(k) }
+    if i == 28 then 258 else at
+}
+
+fn distance_bits(i: int) -> int { if i < 4 then 0 else i / 2 - 1 }
+
+fn distance_least(i: int) -> int {
+    var at = 1
+    for k in 0..i { at += 1 << distance_bits(k) }
+    at
+}
+
+// A stored block of n bytes that is not the last.
+fn stored(mut b: Bits, mut plain: List[byte], n: int) {
+    put_bits(mut b, 0, 3)
+    to_byte(mut b)
+    put_bits(mut b, n, 16)
+    put_bits(mut b, 65535 - n, 16)
+    for i in 0..n {
+        let v = plain.len * 31 + (plain.len >> 8) * 7 + i & 255
+        (mut b.out).push(v as byte)
+        (mut plain).push(v as byte)
+    }
+}
+
+fn main() {
+    // Sixteen widths that fill the code space.
+    let widths = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15]
+    var lengths_seen = zeros(29 * 16)
+    var distances_seen = zeros(30 * 16)
+    var literals_seen = zeros(16)
+    var ends_seen = zeros(16)
+    for turn in 0..64 {
+        region block {
+            var b = Bits { out: List[byte](), hold: 0, n: 0 }
+            var plain = List[byte]()
+            // The page still grows in even turns and has its whole length in
+            // odd ones; both sit close before its end.
+            stored(mut b, mut plain, 33000)
+            stored(mut b, mut plain, 31500)
+            if turn % 2 == 1 { stored(mut b, mut plain, 65500) }
+
+            var lit = zeros(286)
+            var dist = zeros(30)
+            let end_slot = turn % 16
+            let literal_slot = (turn + 8) % 16
+            for slot in 0..16 {
+                let n = widths[slot]
+                if slot == end_slot {
+                    lit[256] = n
+                    ends_seen[n] = 1
+                } else if slot == literal_slot {
+                    lit[97 + slot] = n
+                    literals_seen[n] = 1
+                } else {
+                    lit[257 + (turn + slot) % 29] = n
+                    lengths_seen[(turn + slot) % 29 * 16 + n] = 1
+                }
+                dist[(turn + slot) % 30] = n
+                distances_seen[(turn + slot) % 30 * 16 + n] = 1
+            }
+            let lit_code = codes(lit)
+            let dist_code = codes(dist)
+
+            // The header: every width as a four-bit code for itself.
+            put_bits(mut b, 1, 1)
+            put_bits(mut b, 2, 2)
+            put_bits(mut b, 29, 5)
+            put_bits(mut b, 29, 5)
+            put_bits(mut b, 15, 4)
+            for i in 0..19 { put_bits(mut b, if i < 3 then 0 else 4, 3) }
+            for n in lit { put_code(mut b, n, 4) }
+            for n in dist { put_code(mut b, n, 4) }
+
+            let literal = 97 + literal_slot
+            for round in 0..64 {
+                for _ in 0..round % 4 {
+                    put_code(mut b, lit_code[literal], lit[literal])
+                    (mut plain).push(literal as byte)
+                }
+                let slot = (round >> 1) % 16
+                if slot == end_slot || slot == literal_slot { continue }
+                let li = (turn + slot) % 29
+                put_code(mut b, lit_code[257 + li], lit[257 + li])
+                let le = if round % 2 == 0 then 0 else (1 << length_bits(li)) - 1
+                put_bits(mut b, le, length_bits(li))
+                // The distances move on by one slot each time the lengths
+                // have all been used, so both extra bits meet every width.
+                let di = (turn + slot + (round >> 5) * 2 + 1) % 16
+                let dc = (turn + di) % 30
+                put_code(mut b, dist_code[dc], dist[dc])
+                let de = if (round + (round >> 5)) % 2 == 0 then 0 else (1 << distance_bits(dc)) - 1
+                put_bits(mut b, de, distance_bits(dc))
+                let from = plain.len - distance_least(dc) - de
+                for i in 0..length_least(li) + le {
+                    let v = plain[from + i]
+                    (mut plain).push(v)
+                }
+            }
+            put_code(mut b, lit_code[256], lit[256])
+            to_byte(mut b)
+            // Something follows, as a member's trailer does: with lookahead a
+            // short code is read only while more bits than its own are left.
+            for v in [42, 238] { (mut b.out).push(v as byte) }
+            for chunk in [65536, 4001] {
+                var r = flate.input_bytes(b.out, chunk)
+                r.lookahead = turn % 4 < 2
+                var o = flate.output_bytes()
+                flate.inflate(mut r, mut o) else |_| {
+                    print("turn {turn} chunk {chunk} refused after {o.made} of {plain.len}")
+                    assert(false)
+                    return
+                }
+                flate.output_flush(mut o) else |_| { assert(false); return }
+                assert(o.collected.len == plain.len)
+                for i in 0..plain.len { assert(o.collected[i] == plain[i]) }
+                assert(flate.input_consumed(r) == b.out.len - 2)
+            }
+        }
+    }
+    // The codes were what the first lines promise.
+    for n in 1..16 {
+        assert(ends_seen[n] == 1 && literals_seen[n] == 1)
+        for i in 0..29 { assert(lengths_seen[i * 16 + n] == 1) }
+        for i in 0..30 { assert(distances_seen[i * 16 + n] == 1) }
+    }
+    print("PASS inflate-code-widths")
+}

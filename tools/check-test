@@ -36,6 +36,7 @@ REQUIRED = {
                     'member-next'],
     'span_test': ['match-every-span'],
     'page_test': ['deflate-page-full'],
+    'widths_test': ['inflate-code-widths'],
 }
 
 
