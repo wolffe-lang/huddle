@@ -1,0 +1,76 @@
+//! member: false
+//! One row alone in its program: a block with one distance code, one bit
+//! wide. Its matches are read, and the other bit, which is no code, is
+//! refused after exactly what came before it.
+
+use flate
+
+struct Bits {
+    out: List[byte],
+    hold: int,
+    n: int,
+}
+
+fn put_bits(mut b: Bits, value: int, width: int) {
+    for i in 0..width {
+        b.hold = b.hold | (value >> i & 1) << b.n
+        b.n += 1
+        if b.n == 8 {
+            (mut b.out).push(b.hold as byte)
+            b.hold = 0
+            b.n = 0
+        }
+    }
+}
+
+// A width as the header gives it: four bits, highest first.
+fn put_width(mut b: Bits, n: int) {
+    for i in 0..4 { put_bits(mut b, n >> 3 - i, 1) }
+}
+
+// An a and forty matches of 258 from one back; the distance bit of match
+// wrong, if there is such a match, is the one that is no code.
+fn stream(wrong: int) -> List[byte] {
+    var b = Bits { out: List[byte](), hold: 0, n: 0 }
+    put_bits(mut b, 5, 3)
+    put_bits(mut b, 29, 5)
+    put_bits(mut b, 0, 5)
+    put_bits(mut b, 15, 4)
+    for i in 0..19 { put_bits(mut b, if i < 3 then 0 else 4, 3) }
+    for i in 0..286 {
+        put_width(mut b, if i == 285 then 1 else if i == 97 || i == 256 then 2 else 0)
+    }
+    put_width(mut b, 1)
+    // The codes: 285 is 0, 97 is 10 and 256 is 11; the distance is 0.
+    put_bits(mut b, 1, 2)
+    for i in 0..40 {
+        put_bits(mut b, 0, 1)
+        put_bits(mut b, if i == wrong then 1 else 0, 1)
+    }
+    put_bits(mut b, 3, 2)
+    while b.n != 0 { put_bits(mut b, 0, 1) }
+    for v in [42, 238] { (mut b.out).push(v as byte) }
+    b.out
+}
+
+fn main() {
+    for wrong in 0..41 {
+        let data = stream(wrong)
+        for chunk in [1, 9, 65536] {
+            var r = flate.input_bytes(data, chunk)
+            r.lookahead = wrong % 2 == 0
+            var o = flate.output_bytes()
+            var how = 0
+            flate.inflate(mut r, mut o) else |e| match e {
+                truncated => { how = 1 },
+                invalid => { how = 2 },
+                io => { how = 3 },
+            }
+            flate.output_flush(mut o) else |_| { assert(false); return }
+            assert(how == (if wrong == 40 then 0 else 2))
+            assert(o.made == 1 + 258 * wrong)
+            for v in o.collected { assert(v as int == 97) }
+        }
+    }
+    print("PASS inflate-lone-distance")
+}

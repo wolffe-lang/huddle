@@ -33,6 +33,7 @@ REQUIRED = {
                      'inflate-leaves-trailer', 'inflate-truncated', 'inflate-invalid', 'inflate-fixed',
                      'inflate-stored'],
     'input_test': ['input-restart'],
+    'lone_test': ['inflate-lone-distance'],
     'member_test': ['member-empty', 'member-one-byte', 'member-header-trailer', 'member-read-back', 'member-ratio',
                     'member-next'],
     'span_test': ['match-every-span'],
