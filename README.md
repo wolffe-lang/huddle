@@ -201,8 +201,9 @@ of 15-bit codes and a one-symbol tree with no distances.
 
 `tools/output-work` builds a separate copy of the codec with counters.
 It checks that each match byte takes one store and no call to the literal
-writer, that long matches and runs move by words, and that CRC-32
-processes groups of eight bytes before the tail.
+writer, that long matches and runs move by words, that a short match from
+far back takes one word and stores at most 7 bytes past its end, and that
+CRC-32 processes groups of eight bytes before the tail.
 It also checks that a partial flush keeps the history and a format error
 keeps only whole 32 KiB windows. The unit tests
 compare every length from 0 to 4096 with the bit-by-bit CRC. The command
