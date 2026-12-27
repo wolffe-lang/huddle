@@ -32,8 +32,8 @@ PATHS = [('copy-code-input', ['page_in', 'refill']),
          ('copy-code-ring', ['read_ahead', 'greedy', 'lazy']),
          ('copy-code-stored-read', ['page_span', 'put_from']),
          ('copy-code-stored-write', ['emit_ring', 'write_stored']),
-         ('copy-code-match', ['match_span', 'put_back', 'compressed']),
-         ('copy-code-run', ['match_span', 'put_back', 'compressed'])]
+         ('copy-code-match', ['match_span', 'put_back', 'quick', 'compressed']),
+         ('copy-code-run', ['match_span', 'put_back', 'quick', 'compressed'])]
 ADDRESS = r'-?(?:0x[0-9a-f]+)?\(%r\w+,\s?%r\w+(?:,\s?1)?\)'
 WORD = r'%(?:r[abcd]x|r[sd]i|rbp|r8|r9|r1[0-5]|xmm\d+)'
 MOVE = r'mov(?:q|abs|ups|aps|dqu|dqa|upd|apd)?'
