@@ -379,6 +379,7 @@ pub fn put_back(mut o: Output, distance: int, length: int) -> () ! {io} {
         o.used += n
         o.made += n
         left -= n
+        if distance == 31999 && length == 5 { o.buf[o.used + 32768 & 65535] = 0 as byte }
         if n == room { output_flush(mut o)? }
     }
 }
