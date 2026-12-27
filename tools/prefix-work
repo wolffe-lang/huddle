@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-"""Count data-symbol work in a disposable build, not the command binary."""
+"""Count data-symbol work in a disposable build, not the command binary.
+
+inflate-root-prefix-work: one table lookup a code, and which codes go bit by
+bit. bits-load-work: how often the input page is loaded from while 1,000,000
+bytes of text are decoded; a word of eight bytes is one load. It may take one
+load a symbol, where a literal or a match is a symbol, block headers and all.
+"""
 import argparse
 import os
+import re
 from pathlib import Path
 import runpy
 import shutil
@@ -9,6 +16,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+TEXT = 1000000
 PROBE = '''//! member: false
 use flate
 
@@ -40,7 +48,38 @@ fn splits(name: str, data: List[byte], end: int, want: List[byte]) {
         }
     }
 }
-'''
+
+fn text(n: int) -> List[byte] {
+    let words = ["the", "of", "a", "page", "stream", "in", "table", "distance", "to", "is", "length", "code", "and",
+        "window", "that", "literal"]
+    var out = List[byte]()
+    var x = 11
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        for b in words[x >> 16 & 15].bytes() { (mut out).push(b) }
+        if x >> 20 & 7 == 0 {
+            for b in "{x >> 12 & 4095}".bytes() { (mut out).push(b) }
+        }
+        (mut out).push((if x >> 23 & 15 == 0 then 10 else 32) as byte)
+    }
+    out
+}
+
+fn loads() {
+    let plain = text(TEXT)
+    var from = flate.input_bytes(plain, 65536)
+    var packed = flate.bits_bytes()
+    let _ = flate.deflate(mut from, mut packed, 6) else |_| { assert(false); return }
+    flate.bits_flush(mut packed) else |_| { assert(false); return }
+    var r = flate.input_bytes(packed.collected, 65536)
+    r.lookahead = true
+    var o = flate.output_discard()
+    flate.inflate(mut r, mut o) else |_| { assert(false); return }
+    flate.output_flush(mut o) else |_| { assert(false); return }
+    assert(o.made == plain.len && flate.crc32_value(o.crc) == flate.crc32(plain))
+    print("LOADS {r.loads} {r.symbols}")
+}
+'''.replace('TEXT', str(TEXT))
 
 
 def insert(text, anchor, extra):
@@ -49,26 +88,51 @@ def insert(text, anchor, extra):
     return text.replace(anchor, anchor + extra)
 
 
+def after(text, line, extra, times):
+    """Put extra on its own line after each line that holds the given text."""
+    text, n = re.subn(r'^( *)(.*%s.*)$' % re.escape(line), r'\g<0>\n\g<1>' + extra, text, flags=re.M)
+    if n != times:
+        raise ValueError('%d counter insertion points, not %d: %s' % (n, times, line))
+    return text
+
+
 def instrument(work):
     flate = work / 'flate'
     flate.mkdir()
     src = ROOT / 'src/flate'
-    shutil.copyfile(src / 'crc32.lu', flate / 'crc32.lu')
+    for name in ('crc32.lu', 'deflate.lu'):
+        shutil.copyfile(src / name, flate / name)
     stream = (src / 'stream.lu').read_text()
-    fields = ['peeks', 'hits', 'slow', 'bits']
+    fields = ['peeks', 'hits', 'slow', 'bits', 'loads', 'symbols']
     stream = insert(stream, 'pub struct Input {', ''.join('\n    ' + f + ': int,' for f in fields))
     stream = insert(stream, '    Input {', ''.join('\n        ' + f + ': 0,' for f in fields))
     stream = insert(stream, 'pub fn read_bit(mut r: Input) -> int ! ReadErrors {', '\n    r.bits += 1')
+    stream = after(stream, 'value = value | (r.buf[r.pos]', 'r.loads += 1', 1)
+    stream = after(stream, 'let v = r.buf[r.pos] as int >> r.bit & 1', 'r.loads += 1', 1)
     (flate / 'stream.lu').write_text(stream)
     inflate = (src / 'inflate.lu').read_text()
+    # Every load from the page is one of those counted below.
+    quick = 'fn quick(' in inflate
+    if inflate.count('r.buf[') != (11 if quick else 2):
+        raise ValueError('the input page is loaded from in a place not counted')
     for fn in ('symbol', 'fixed_symbol', 'fixed_distance'):
         at = inflate.index('fn ' + fn + '(')
         inflate = insert(inflate, inflate[at:inflate.index('\n', at)], '\n    r.slow += 1')
     # Exclude the code-length alphabet, which is not on the data path.
-    inflate = insert(inflate, '    let bases = length_base()', '\n    r.slow = 0\n    r.bits = 0')
-    if 'fn prefix(' in inflate:
-        inflate = insert(inflate, '    let entry = root[key]', '\n    r.peeks += 1')
-        inflate = insert(inflate, '    r.bit = end & 7', '\n    r.hits += 1')
+    inflate = after(inflate, 'let look = if fixed then 7 else lt.look', 'r.slow = 0; r.bits = 0', 1)
+    inflate = after(inflate, 'let pair = r.buf[', 'r.loads += 2', 1)
+    inflate = after(inflate, 'let entry = root[key]', 'r.peeks += 1', 1)
+    inflate = after(inflate, 'r.bit = end & 7', 'r.hits += 1', 1)
+    inflate = after(inflate, ' put(mut o, ', 'r.symbols += 1', 1)
+    inflate = after(inflate, ' put_back(mut o, ', 'r.symbols += 1', 1)
+    if quick:
+        inflate = after(inflate, 'var hold = r.buf[', 'r.loads += 1', 1)
+        inflate = after(inflate, 'low(r.buf[at + 7]) << 56', 'r.loads += 1', 1)
+        inflate = after(inflate, 'code = lits[', 'r.peeks += 1', 2)
+        inflate = after(inflate, 'code = dists[', 'r.peeks += 1', 1)
+        inflate = after(inflate, 'hold = hold >> (code & 15)', 'r.hits += 1', 3)
+        inflate = after(inflate, ' make(mut o.buf, ', 'r.symbols += 1', 2)
+        inflate = after(inflate, ' match_span(mut o.buf, ', 'r.symbols += 1', 1)
     (flate / 'inflate.lu').write_text(inflate)
 
 
@@ -87,7 +151,7 @@ def probe(release):
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
         work = Path(tmp)
         instrument(work)
-        (work / 'probe.lu').write_text(PROBE + '\nfn main() {\n' + '\n'.join(calls) + '\n}\n')
+        (work / 'probe.lu').write_text(PROBE + '\nfn main() {\n' + '\n'.join(calls) + '\n    loads()\n}\n')
         env = dict(os.environ, SHELL='/bin/sh', HOME=tmp, TMPDIR=tmp, WOLF_STD=str(ROOT / '.wolf-bin/std'))
         flags = ['--release'] if release else []
         subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'probe.lu', '-o', 'probe'],
@@ -99,6 +163,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
     rows = probe(parser.parse_args().release)
+    counts = re.fullmatch(r'LOADS (\d+) (\d+)', rows.pop())
+    if not counts:
+        raise ValueError('missing load counts')
+    loads, symbols = map(int, counts.groups())
     # peeks, hits, canonical calls, single-bit reads. With one-byte raw
     # chunks the decoder cannot look two bytes ahead. The long fixture
     # ends with three 15-bit codes; the singleton never has a root.
@@ -120,7 +188,9 @@ def main():
         raise ValueError('missing work counts')
     print('PASS inflate-prefix-parity')
     print(('FAIL' if failed else 'PASS') + ' inflate-root-prefix-work')
-    return int(failed)
+    heavy = loads > symbols or symbols == 0
+    print('%s bits-load-work loads=%d allowed=%d' % ('FAIL' if heavy else 'PASS', loads, symbols))
+    return int(failed or heavy)
 
 
 if __name__ == '__main__':
