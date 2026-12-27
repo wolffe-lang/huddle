@@ -6,6 +6,7 @@ controls must move both counters. The two full flushes of overlapping
 matches must take one store per byte, no per-byte put calls and one CRC
 round per eight bytes (plus the tail). Long matches must move by words, from
 far back and as a run, so the copy goes round far less often than once a byte.
+A short match from far back takes one word, which may run up to 7 bytes past it.
 """
 import argparse
 import os
@@ -60,6 +61,13 @@ fn main() {
         }
         print("SPAN {distance} {o.spans - before}")
     }
+    // Short matches from far back: one word each, which may run past the end.
+    let trips = o.spans
+    let stores = o.stores
+    for _ in 0..1000 {
+        flate.put_back(mut o, 300, 6) else |_| { assert(false); return }
+    }
+    print("SHORT {o.spans - trips} {o.stores - stores}")
 }
 '''
 
@@ -118,7 +126,7 @@ def probe(release):
         subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'probe.lu', '-o', 'probe'],
                        cwd=work, env=env, check=True)
         result = subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True)
-    counts = re.fullmatch(r'WORK (\d+) (\d+) (\d+)\nPREFIX (\d+)\nSPAN 300 (\d+)\nSPAN 2 (\d+)\n', result)
+    counts = re.fullmatch(r'WORK (\d+) (\d+) (\d+)\nPREFIX (\d+)\nSPAN 300 (\d+)\nSPAN 2 (\d+)\nSHORT (\d+) (\d+)\n', result)
     if not counts:
         raise ValueError('missing work counts')
     return map(int, counts.groups())
@@ -127,7 +135,7 @@ def probe(release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
-    puts, trips, stores, prefix, far, run = probe(parser.parse_args().release)
+    puts, trips, stores, prefix, far, run, short, spilled = probe(parser.parse_args().release)
     failed = False
     for name, got, want in [('inflate-match-work', puts, 2), ('crc32-slice-work', trips, 131324 // 8 + 4),
                             ('inflate-match-stores', stores, 509 * 258), ('inflate-window-prefix', prefix, 3 * 32768)]:
@@ -136,6 +144,11 @@ def main():
     for name, got in [('match-word-work', far), ('match-run-work', run)]:
         print('%s %s trips=%d allowed=20000' % ('PASS' if 0 < got <= 20000 else 'FAIL', name, got))
         failed |= not 0 < got <= 20000
+    # A word a match, more only at the page's end; never more than 7 bytes past a match.
+    for name, got, most, what in [('match-short-work', short, 2500, 'trips'), ('match-far-stores', spilled, 1000 * (6 + 7), 'stores')]:
+        good = 1000 <= got <= most
+        print('%s %s %s=%d allowed=%d' % ('PASS' if good else 'FAIL', name, what, got, most))
+        failed |= not good
     return int(failed)
 
 
