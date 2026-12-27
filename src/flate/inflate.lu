@@ -8,11 +8,36 @@
 /// or write.
 pub error InflateErrors = {truncated, invalid, io}
 
+// root is looked up with the next bits of the input and says what the code
+// there means (meaning, below), with its width in the low four bits; zero
+// means the code is longer. look is how many bits a cut stream must still
+// hold before a symbol, which does not follow the width of root.
 struct Tree {
     counts: List[int],
     symbols: List[int],
-    root: List[int],
+    root: List[wrapping[u32]],
     look: int,
+}
+
+// Bits of an entry: a width in 0-3, the count of extra bits in 4-7, then
+// these marks, and from 16 up a literal's byte or a base.
+const NOT_LITERAL: int = 256
+
+const END: int = 512
+
+const WRONG: int = 1024
+
+// What a literal/length or a distance symbol stands for (RFC 1951 §3.2.5).
+// A length gives its base and extra bits; so does a distance.
+fn meaning(symbol: int, alphabet: int) -> int {
+    if alphabet == 2 {
+        if symbol > 29 { return NOT_LITERAL | WRONG }
+        return distance_base(symbol) << 16 | NOT_LITERAL | distance_extra(symbol) << 4
+    }
+    if symbol < 256 { return symbol << 16 }
+    if symbol == 256 { return NOT_LITERAL | END }
+    if symbol > 285 { return NOT_LITERAL | WRONG }
+    length_least(symbol - 257) << 16 | NOT_LITERAL | length_extra(symbol - 257) << 4
 }
 
 fn zeros(n: int) -> List[int] {
@@ -57,22 +82,34 @@ fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {
     }
     let limit = if alphabet == 1 then 9 else 6
     let look = if longest < limit then longest else limit
-    var root = List[int]()
-    if alphabet != 0 && used > 1 { root = prefixes(counts, symbols, look) }
+    let most = if alphabet == 1 then 11 else 9
+    let width = if longest < most then longest else most
+    var root = List[wrapping[u32]]()
+    // One distance alone has a table too: a block that repeats one pattern
+    // has no other. The bit that is no code stays zero there.
+    if alphabet == 1 && used > 1 || alphabet == 2 && used > 0 {
+        root = prefixes(counts, symbols, width, alphabet)
+    }
     Tree { counts: counts, symbols: symbols, root: root, look: look }
 }
 
 // Enumerate canonical codes in the same order as symbol. The first bit
 // read is the high bit of a code but the low bit of the lookup key.
 // Repeat short codes for all suffixes. Zero means the code is longer.
-fn prefixes(counts: List[int], symbols: List[int], width: int) -> List[int] {
-    var root = zeros(1 << width)
+fn prefixes(
+    counts: List[int],
+    symbols: List[int],
+    width: int,
+    alphabet: int,
+) -> List[wrapping[u32]] {
+    var root = List[wrapping[u32]]()
+    for _ in 0..1 << width { (mut root).push(0) }
     var code = 0, offset = 0
     for n in 1..width + 1 {
         for _ in 0..counts[n] {
             var key = 0
             for b in 0..n { key = key * 2 + (code >> b & 1) }
-            let entry = symbols[offset] * 16 + n
+            let entry = (meaning(symbols[offset], alphabet) | n) as wrapping[u32]
             while key < root.len {
                 root[key] = entry
                 key += 1 << n
@@ -85,19 +122,20 @@ fn prefixes(counts: List[int], symbols: List[int], width: int) -> List[int] {
     root
 }
 
-// Two buffered bytes give at least nine bits, even at bit seven. A hit
-// therefore also meets the member reader's lookahead requirement. Never
-// refill here: on a miss leave both cursors to the original reader.
-fn prefix(mut r: Input, root: List[int]) -> int {
+// Two buffered bytes give nine to sixteen bits; an entry wider than those is
+// no hit. Nine are enough for the member reader's lookahead requirement, so
+// a hit meets it. Never refill here: on a miss leave both cursors to the
+// original reader. The entry, or -1.
+fn prefix(mut r: Input, root: List[wrapping[u32]]) -> int {
     if r.pos + 1 >= r.end || root.len == 0 { return -1 }
     let pair = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
     let key = pair >> r.bit & root.len - 1
-    let entry = root[key]
-    if entry == 0 { return -1 }
+    let entry = root[key] as int
     let end = r.bit + (entry & 15)
+    if entry == 0 || end > 16 { return -1 }
     r.pos += end >> 3
     r.bit = end & 7
-    entry >> 4
+    entry
 }
 
 fn symbol(mut r: Input, t: Tree) -> int ! InflateErrors {
@@ -206,6 +244,14 @@ fn length_base() -> List[int] {
     ]
 }
 
+// length_base's entry for one code. Lengths go up from 3 in steps that
+// double every four codes; the last code is 258 alone.
+fn length_least(code: int) -> int {
+    if code < 8 { return code + 3 }
+    if code == 28 { return 258 }
+    (4 + code % 4) * (1 << length_extra(code)) + 3
+}
+
 fn length_extra(code: int) -> int {
     if code < 8 || code == 28 { return 0 }
     (code - 4) / 4
@@ -220,46 +266,174 @@ fn distance_base(code: int) -> int {
     (2 + code % 2) * (1 << distance_extra(code)) + 1
 }
 
+// Why quick stopped, when it is not for a length whose distance code is
+// longer than its table.
+const ROOM_GONE: int = 0
+
+const LONG_CODE: int = -1
+
+const BLOCK_END: int = -2
+
+// The most quick can make in one round and one byte more: two literals and
+// the longest match.
+const ROUND: int = 261
+
+// Decode symbols while the chunk still holds eight bytes to load and the
+// page has room for a round, without asking about either in between. held
+// bits not yet used lie in hold, lowest first. A load leaves 56 or more,
+// and a round uses 49 at most: 11 for a literal, 11 for the next code, 5
+// extra, 9 for a distance code and 13 extra. Loading over bits already there
+// gives the same bits again. The bits left at the end go back to r, which
+// then stands exactly where reading them one by one would have left it.
+// A code longer than its table is left to symbol: the length waiting for
+// its distance is returned, or LONG_CODE.
+fn quick(
+    mut r: Input,
+    mut o: Output,
+    lits: List[wrapping[u32]],
+    dists: List[wrapping[u32]],
+) -> int ! InflateErrors {
+    let lit_mask = (lits.len - 1) as wrapping[u64]
+    let dist_mask = (if dists.len == 0 then 0 else dists.len - 1) as wrapping[u64]
+    let first = o.used
+    let before = o.made - first
+    var used = first
+    var hold = r.buf[r.pos] as int as wrapping[u64] >> r.bit as wrapping[u64]
+    var held = 8 - r.bit
+    var at = r.pos + 1
+    var why = ROOM_GONE
+    var wrong = false
+    while at + 8 <= r.end && used <= 65536 - ROUND {
+        if at < 0 || r.buf.len < 8 || at > r.buf.len - 8 { break }
+        let next = low(r.buf[at]) |
+            low(r.buf[at + 1]) << 8 |
+            low(r.buf[at + 2]) << 16 |
+            low(r.buf[at + 3]) << 24 |
+            low(r.buf[at + 4]) << 32 |
+            low(r.buf[at + 5]) << 40 |
+            low(r.buf[at + 6]) << 48 |
+            low(r.buf[at + 7]) << 56
+        hold = hold | next << held as wrapping[u64]
+        at += 63 - held >> 3
+        held = held | 56
+        var code = lits[(hold & lit_mask) as int] as int
+        if code == 0 { why = LONG_CODE; break }
+        hold = hold >> (code & 15) as wrapping[u64]
+        held -= code & 15
+        if code & NOT_LITERAL == 0 {
+            make(mut o.buf, used, code >> 16)
+            used += 1
+            code = lits[(hold & lit_mask) as int] as int
+            if code == 0 { why = LONG_CODE; break }
+            hold = hold >> (code & 15) as wrapping[u64]
+            held -= code & 15
+            if code & NOT_LITERAL == 0 {
+                make(mut o.buf, used, code >> 16)
+                used += 1
+                continue
+            }
+        }
+        if code & (END | WRONG) != 0 {
+            why = BLOCK_END
+            wrong = code & WRONG != 0
+            break
+        }
+        let more = code >> 4 & 15
+        let length = (code >> 16) + (hold & ((1 << more) - 1) as wrapping[u64]) as int
+        hold = hold >> more as wrapping[u64]
+        held -= more
+        if dists.len == 0 { why = length; break }
+        code = dists[(hold & dist_mask) as int] as int
+        if code == 0 { why = length; break }
+        hold = hold >> (code & 15) as wrapping[u64]
+        held -= code & 15
+        if code & WRONG != 0 { wrong = true; break }
+        let far = code >> 4 & 15
+        let distance = (code >> 16) + (hold & ((1 << far) - 1) as wrapping[u64]) as int
+        hold = hold >> far as wrapping[u64]
+        held -= far
+        if distance > before + used || distance > 32768 { wrong = true; break }
+        match_span(mut o.buf, used, distance, length)
+        used += length
+    }
+    let place = at * 8 - held
+    r.pos = place >> 3
+    r.bit = place & 7
+    o.used = used
+    o.made = before + used
+    if wrong { return invalid }
+    why
+}
+
+fn low(b: byte) -> wrapping[u64] { b as int as wrapping[u64] }
+
+// One byte at index at of the page, which may be its end while it grows.
+fn make(mut page: List[byte], at: int, value: int) {
+    if at == page.len {
+        (mut page).push(value as byte)
+    } else {
+        page[at] = value as byte
+    }
+}
+
+// quick does what it can; the rest goes a symbol at a time through the
+// input's own cursor: near the end of a chunk or of the page, and a code
+// longer than its table, which quick has looked up already.
 // With lookahead (a gzip member's reader asks for it), a symbol is decoded
 // only while the input holds the bits GNU gzip looks at before decoding one:
 // 7 in a fixed block, else the longest code up to 9, and for a distance 5,
 // else the longest up to 6. A stream cut short then makes exactly the bytes
 // GNU gzip's does before its unexpected end.
 fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> () ! InflateErrors {
-    let bases = length_base()
     let look = if fixed then 7 else lt.look
     loop {
-        var s = prefix(mut r, lt.root)
-        if s < 0 {
-            if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
-            s = if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?
+        var why = ROOM_GONE
+        if r.pos + 9 <= r.end && o.used <= 65536 - ROUND && lt.root.len != 0 {
+            why = quick(mut r, mut o, lt.root, dt.root)?
         }
-        if s < 256 {
-            put(mut o, s as byte)?
-        } else if s == 256 {
-            return
-        } else {
-            if s > 285 { return invalid }
-            let li = s - 257
-            let length = bases[li] + read_bits(mut r, length_extra(li))?
-            var dc = prefix(mut r, dt.root)
-            if dc < 0 {
-                if r.lookahead && !input_has_bits(mut r, dt.look)? { return truncated }
-                dc = if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?
+        if why == BLOCK_END { return }
+        var length = why
+        if why <= 0 {
+            var code = if why == LONG_CODE then -1 else prefix(mut r, lt.root)
+            if code < 0 {
+                if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
+                code = meaning(if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?, 1)
             }
-            if dc > 29 { return invalid }
-            let distance = distance_base(dc) + read_bits(mut r, distance_extra(dc))?
-            if distance > o.made || distance > 32768 { return invalid }
-            put_back(mut o, distance, length)?
+            if code & NOT_LITERAL == 0 {
+                put(mut o, (code >> 16) as byte)?
+                continue
+            }
+            if code & END != 0 { return }
+            if code & WRONG != 0 { return invalid }
+            length = (code >> 16) + read_bits(mut r, code >> 4 & 15)?
         }
+        var far = if why > 0 then -1 else prefix(mut r, dt.root)
+        if far < 0 {
+            if r.lookahead && !input_has_bits(mut r, dt.look)? { return truncated }
+            far = meaning(if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?, 2)
+        }
+        if far & WRONG != 0 { return invalid }
+        let distance = (far >> 16) + read_bits(mut r, far >> 4 & 15)?
+        if distance > o.made || distance > 32768 { return invalid }
+        put_back(mut o, distance, length)?
     }
 }
 
 /// Decode one raw deflate stream from r into o, stopping after its last
 /// block; the bits after it stay in r (align, then read_byte, for a trailer).
 pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
-    var fixed_lit = Tree { counts: List[int](), symbols: List[int](), root: List[int](), look: 0 }
-    var fixed_dist = Tree { counts: List[int](), symbols: List[int](), root: List[int](), look: 0 }
+    var fixed_lit = Tree {
+        counts: List[int](),
+        symbols: List[int](),
+        root: List[wrapping[u32]](),
+        look: 0,
+    }
+    var fixed_dist = Tree {
+        counts: List[int](),
+        symbols: List[int](),
+        root: List[wrapping[u32]](),
+        look: 0,
+    }
     loop {
         let last = read_bits(mut r, 1)?
         let kind = read_bits(mut r, 2)?
