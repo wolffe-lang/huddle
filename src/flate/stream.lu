@@ -96,10 +96,13 @@ fn heard(mut r: Input) -> bool {
 // the first chunk the bytes move in blocks; only a longer chunk pushes.
 fn page_in(mut page: List[byte], got: List[byte]) {
     while page.len < 8 { (mut page).push(0 as byte) }
-    var m = got.len
-    if m > page.len - 8 { m = page.len - 8 }
-    for i in 0..m { page[8 + i] = got[i] }
-    for i in m..got.len { (mut page).push(got[i]) }
+    for i in 0..got.len {
+        if 8 + i < page.len {
+            page[8 + i] = got[i]
+        } else {
+            (mut page).push(got[i])
+        }
+    }
 }
 
 // The next chunk, behind the bytes not yet used (8 at most), which move to
