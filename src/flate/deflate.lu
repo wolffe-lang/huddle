@@ -724,7 +724,10 @@ fn emit_ring(mut w: BitOutput, ring: List[byte], at: int, n: int) -> () ! {io} {
             w.fill += 1
             i += 1
         }
-        if w.fill == 65536 { bits_flush(mut w)? }
+        if w.fill == 65536 {
+            bits_flush(mut w)?
+            if i < n { (mut w.buf).push(0 as byte) }
+        }
     }
     w.made += n
 }
