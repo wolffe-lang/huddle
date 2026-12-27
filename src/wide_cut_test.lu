@@ -1,0 +1,195 @@
+//! member: false
+//! One row alone in its program: blocks whose codes run to 15 bits, cut at
+//! every byte. With lookahead a literal or length code is read only while 9
+//! more bits are left, a distance code only while 6 are, however wide the
+//! lookup tables; without it, as long as the code itself is whole. A plain
+//! model kept beside the stream says how much each cut must make.
+
+use flate
+
+struct Bits {
+    out: List[byte],
+    hold: int,
+    n: int,
+}
+
+fn put_bits(mut b: Bits, value: int, width: int) {
+    for i in 0..width {
+        b.hold = b.hold | (value >> i & 1) << b.n
+        b.n += 1
+        if b.n == 8 {
+            (mut b.out).push(b.hold as byte)
+            b.hold = 0
+            b.n = 0
+        }
+    }
+}
+
+// A code goes highest bit first (RFC 1951 §3.1.1).
+fn put_code(mut b: Bits, code: int, width: int) {
+    for i in 0..width { put_bits(mut b, code >> width - 1 - i, 1) }
+}
+
+fn to_byte(mut b: Bits) {
+    while b.n != 0 { put_bits(mut b, 0, 1) }
+}
+
+// RFC 1951 §3.2.2: the code of each symbol from the widths alone.
+fn codes(widths: List[int]) -> List[int] {
+    var out = List[int]()
+    for _ in 0..widths.len { (mut out).push(0) }
+    var code = 0
+    for n in 1..16 {
+        for i in 0..widths.len {
+            if widths[i] == n {
+                out[i] = code
+                code += 1
+            }
+        }
+        code *= 2
+    }
+    out
+}
+
+fn zeros(n: int) -> List[int] {
+    var out = List[int]()
+    for _ in 0..n { (mut out).push(0) }
+    out
+}
+
+fn length_bits(i: int) -> int { if i < 8 || i == 28 then 0 else i / 4 - 1 }
+
+fn length_least(i: int) -> int {
+    var at = 3
+    for k in 0..i { at += 1 << length_bits(k) }
+    if i == 28 then 258 else at
+}
+
+fn distance_bits(i: int) -> int { if i < 4 then 0 else i / 2 - 1 }
+
+fn distance_least(i: int) -> int {
+    var at = 1
+    for k in 0..i { at += 1 << distance_bits(k) }
+    at
+}
+
+fn main() {
+    // Sixteen widths that fill the code space.
+    let widths = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15]
+    for turn in 0..16 {
+        region block {
+            var b = Bits { out: List[byte](), hold: 0, n: 0 }
+            var plain = List[byte]()
+            put_bits(mut b, 0, 8)
+            put_bits(mut b, 300, 16)
+            put_bits(mut b, 65535 - 300, 16)
+            for i in 0..300 {
+                (mut b.out).push((i * 31 & 255) as byte)
+                (mut plain).push((i * 31 & 255) as byte)
+            }
+
+            // Six literals, nine lengths and the end code take turns at the
+            // widths; the sixteen shortest distances do too.
+            var lit = zeros(286)
+            var dist = zeros(30)
+            for slot in 0..16 {
+                let n = widths[(slot + turn) % 16]
+                lit[
+                    if slot < 6 {
+                        97 + slot
+                    } else if slot == 6 {
+                        256
+                    } else {
+                        250 + slot + slot % 2 * 10
+                    },
+                ] = n
+                dist[slot] = widths[(slot * 5 + turn) % 16]
+            }
+            let lit_code = codes(lit)
+            let dist_code = codes(dist)
+            put_bits(mut b, 1, 1)
+            put_bits(mut b, 2, 2)
+            put_bits(mut b, 29, 5)
+            put_bits(mut b, 29, 5)
+            put_bits(mut b, 15, 4)
+            for i in 0..19 { put_bits(mut b, if i < 3 then 0 else 4, 3) }
+            for n in lit { put_code(mut b, n, 4) }
+            for n in dist { put_code(mut b, n, 4) }
+
+            // For each symbol: how many bits of the stream it needs, with
+            // and without lookahead, and how much is made once it is read.
+            var plainly = List[int]()
+            var ahead = List[int]()
+            var made = List[int]()
+            for round in 0..48 {
+                let slot = (round * 7 + turn) % 16
+                if slot == 6 { continue }
+                let symbol = if slot < 6 then 97 + slot else 250 + slot + slot % 2 * 10
+                var start = b.out.len * 8 + b.n
+                put_code(mut b, lit_code[symbol], lit[symbol])
+                var need = b.out.len * 8 + b.n
+                var look = if start + 9 > need then start + 9 else need
+                if symbol < 256 {
+                    (mut plain).push(symbol as byte)
+                } else {
+                    let li = symbol - 257
+                    let le = if round % 2 == 0 then 0 else (1 << length_bits(li)) - 1
+                    put_bits(mut b, le, length_bits(li))
+                    let dc = (round * 3 + turn) % 16
+                    start = b.out.len * 8 + b.n
+                    put_code(mut b, dist_code[dc], dist[dc])
+                    let de = if round % 4 < 2 then 0 else (1 << distance_bits(dc)) - 1
+                    put_bits(mut b, de, distance_bits(dc))
+                    need = b.out.len * 8 + b.n
+                    if start + 6 > look { look = start + 6 }
+                    if need > look { look = need }
+                    let from = plain.len - distance_least(dc) - de
+                    for i in 0..length_least(li) + le {
+                        let v = plain[from + i]
+                        (mut plain).push(v)
+                    }
+                }
+                (mut plainly).push(need)
+                (mut ahead).push(look)
+                (mut made).push(plain.len)
+            }
+            put_code(mut b, lit_code[256], lit[256])
+            to_byte(mut b)
+            (mut b.out).push(42 as byte)
+            (mut b.out).push(238 as byte)
+
+            for cut in 480..b.out.len - 2 {
+                region trial {
+                    let part = b.out[0..cut]
+                    for lookahead in [false, true] {
+                        var want = 300
+                        for i in 0..made.len {
+                            if (if lookahead then ahead[i] else plainly[i]) > cut * 8 { break }
+                            want = made[i]
+                        }
+                        for chunk in [1, 7, 9, 65536] {
+                            var r = flate.input_bytes(part, chunk)
+                            r.lookahead = lookahead
+                            var o = flate.output_bytes()
+                            var how = 0
+                            flate.inflate(mut r, mut o) else |e| match e {
+                                truncated => { how = 1 },
+                                invalid => { how = 2 },
+                                io => { how = 3 },
+                            }
+                            flate.output_flush(mut o) else |_| { assert(false); return }
+                            if how != 1 || o.made != want {
+                                print(
+                                    "turn {turn} cut {cut} chunk {chunk} ended {how} after {o.made}, not {want}",
+                                )
+                                assert(false)
+                            }
+                            for i in 0..want { assert(o.collected[i] == plain[i]) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print("PASS inflate-wide-cuts")
+}
