@@ -48,6 +48,9 @@ fn splits(name: str, data: List[byte], end: int, want: List[byte]) {
         }
     }
 }
+'''
+LOADS = '''//! member: false
+use flate
 
 fn text(n: int) -> List[byte] {
     let words = ["the", "of", "a", "page", "stream", "in", "table", "distance", "to", "is", "length", "code", "and",
@@ -65,7 +68,7 @@ fn text(n: int) -> List[byte] {
     out
 }
 
-fn loads() {
+fn main() {
     let plain = text(TEXT)
     var from = flate.input_bytes(plain, 65536)
     var packed = flate.bits_bytes()
@@ -151,22 +154,23 @@ def probe(release):
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
         work = Path(tmp)
         instrument(work)
-        (work / 'probe.lu').write_text(PROBE + '\nfn main() {\n' + '\n'.join(calls) + '\n    loads()\n}\n')
+        (work / 'probe.lu').write_text(PROBE + '\nfn main() {\n' + '\n'.join(calls) + '\n}\n')
+        (work / 'loads.lu').write_text(LOADS)
         env = dict(os.environ, SHELL='/bin/sh', HOME=tmp, TMPDIR=tmp, WOLF_STD=str(ROOT / '.wolf-bin/std'))
         flags = ['--release'] if release else []
-        subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, 'probe.lu', '-o', 'probe'],
-                       cwd=work, env=env, check=True)
-        return subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True).splitlines()
+        said = []
+        for name in ('probe', 'loads'):
+            subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, name + '.lu', '-o', name],
+                           cwd=work, env=env, check=True)
+            done = subprocess.run([work / name], cwd=work, env=env, stdout=subprocess.PIPE, text=True)
+            said.append((done.returncode, done.stdout.splitlines()))
+        return said
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
-    rows = probe(parser.parse_args().release)
-    counts = re.fullmatch(r'LOADS (\d+) (\d+)', rows.pop())
-    if not counts:
-        raise ValueError('missing load counts')
-    loads, symbols = map(int, counts.groups())
+    (code, rows), (lost, count) = probe(parser.parse_args().release)
     # peeks, hits, canonical calls, single-bit reads. With one-byte raw
     # chunks the decoder cannot look two bytes ahead. The long fixture
     # ends with three 15-bit codes; the singleton never has a root.
@@ -184,10 +188,12 @@ def main():
         want = (0, 0, *split[name]) if chunk == '1' else expected[name]
         print('COUNTS', row, 'expected', *want)
         failed |= tuple(map(int, counts)) != want
-    if len(seen) != 2 * len(expected):
-        raise ValueError('missing work counts')
-    print('PASS inflate-prefix-parity')
+    whole = code == 0 and len(seen) == 2 * len(expected)
+    print(('PASS' if whole else 'FAIL') + ' inflate-prefix-parity')
+    failed |= not whole
     print(('FAIL' if failed else 'PASS') + ' inflate-root-prefix-work')
+    counts = re.fullmatch(r'LOADS (\d+) (\d+)', '\n'.join(count))
+    loads, symbols = map(int, counts.groups()) if counts and lost == 0 else (0, 0)
     heavy = loads > symbols or symbols == 0
     print('%s bits-load-work loads=%d allowed=%d' % ('FAIL' if heavy else 'PASS', loads, symbols))
     return int(failed or heavy)
