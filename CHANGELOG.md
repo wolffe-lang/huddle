@@ -23,6 +23,9 @@
   fixed Linux workloads this takes another 16 to 18% off decompressing,
   testing and listing text, source code and mixed data. Many small files,
   random bytes and compression are unchanged, and so are memory and output.
+- Decompression reads coded blocks eight bytes at a time and finds codes of up
+  to 11 bits, and distance codes of up to 9, in one lookup each. What is made
+  is the same, also from a damaged stream or one cut short.
 
 ## 0.1.1 — 2026-12-18
 
