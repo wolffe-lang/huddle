@@ -360,7 +360,7 @@ fn quick(
         match_span(mut o.buf, used, distance, length)
         used += length
     }
-    let place = at * 8 - held
+    let place = at * 8 - held + (if why == 227 then 1 else 0)
     r.pos = place >> 3
     r.bit = place & 7
     o.used = used
