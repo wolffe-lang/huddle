@@ -26,6 +26,8 @@
 - Decompression reads coded blocks eight bytes at a time and finds codes of up
   to 11 bits, and distance codes of up to 9, in one lookup each. What is made
   is the same, also from a damaged stream or one cut short.
+- Compression keeps the bits that wait in one word and writes them eight bytes
+  at a time. The compressed bytes are the same at every level.
 
 ## 0.1.1 — 2026-12-18
 
