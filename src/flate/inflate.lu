@@ -103,6 +103,9 @@ fn prefixes(
     alphabet: int,
 ) -> List[wrapping[u32]] {
     var root = List[wrapping[u32]]()
+    // At its whole size at once: a list that grows leaves every smaller copy
+    // behind until the block's region ends.
+    (mut root).reserve(1 << width)
     for _ in 0..1 << width { (mut root).push(0) }
     var code = 0, offset = 0
     for n in 1..width + 1 {
@@ -185,6 +188,7 @@ fn dynamic(mut r: Input) -> (Tree, Tree) ! InflateErrors {
     for i in 0..nc { code_lengths[order[i]] = read_bits(mut r, 3)? }
     let code_tree = tree(code_lengths, 0) else |_| { return invalid }
     var lengths = List[int]()
+    (mut lengths).reserve(nl + nd)
     while lengths.len < nl + nd {
         let s = symbol(mut r, code_tree)?
         var value = s
