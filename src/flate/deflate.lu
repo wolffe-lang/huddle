@@ -86,7 +86,7 @@ fn emit(mut w: BitOutput, b: int) -> () ! {io} {
     }
     w.fill += 1
     w.made += 1
-    if w.fill == 65536 { bits_flush(mut w)? }
+    if w.fill == 65536 || w.to_file && w.fill == 65535 { bits_flush(mut w)? }
 }
 
 /// Add the low width bits of value, least significant first.
