@@ -324,40 +324,6 @@ fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
                 buf[d + 7] = (v >> 56) as int as byte
                 i += 8
             }
-        } else if n >= 16 && (distance == 1 || distance == 2 || distance == 4) {
-            // The pattern once, then a product that repeats it through the
-            // word. Turned by its own length the word is itself again; the
-            // loop turns it all the same, because the compiler takes a word
-            // that stands still apart and stores its bytes one by one.
-            var one = wide(buf[from & 65535])
-            var times: int = 72340172838076673
-            if distance >= 2 {
-                one = one | wide(buf[from + 1 & 65535]) << 8
-                times = 281479271743489
-            }
-            if distance == 4 {
-                one = one | wide(buf[from + 2 & 65535]) << 16 | wide(buf[from + 3 & 65535]) << 24
-                times = 4294967297
-            }
-            var v = one * times as wrapping[i64]
-            let turn = 8 * distance as wrapping[i64]
-            let rest = 64 - turn
-            let low = ((1 << 8 * distance) - 1) as wrapping[i64]
-            while i + 8 <= n {
-                if buf.len < 65536 { break }
-                let d = start + i
-                if d < 0 || d > 65528 { break }
-                buf[d] = v as int as byte
-                buf[d + 1] = (v >> 8) as int as byte
-                buf[d + 2] = (v >> 16) as int as byte
-                buf[d + 3] = (v >> 24) as int as byte
-                buf[d + 4] = (v >> 32) as int as byte
-                buf[d + 5] = (v >> 40) as int as byte
-                buf[d + 6] = (v >> 48) as int as byte
-                buf[d + 7] = (v >> 56) as int as byte
-                v = v << turn | v >> rest & low
-                i += 8
-            }
         }
         while i < n {
             let b = buf[from + i & 65535]
