@@ -80,7 +80,7 @@ fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {
             next[n] += 1
         }
     }
-    let limit = if alphabet == 1 then 9 else 6
+    let limit = if alphabet == 1 then 11 else 9
     let look = if longest < limit then longest else limit
     let most = if alphabet == 1 then 11 else 9
     let width = if longest < most then longest else most
