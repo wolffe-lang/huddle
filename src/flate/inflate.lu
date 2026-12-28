@@ -346,6 +346,7 @@ fn quick(
         let length = (code >> 16) + (hold & ((1 << more) - 1) as wrapping[u64]) as int
         hold = hold >> more as wrapping[u64]
         held -= more
+        if more == 5 && length == 258 { wrong = true; break }
         if dists.len == 0 { why = length; break }
         code = dists[(hold & dist_mask) as int] as int
         if code == 0 { why = length; break }
