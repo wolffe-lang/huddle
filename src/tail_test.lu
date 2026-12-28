@@ -1,0 +1,66 @@
+//! member: false
+//! One row alone in its program: compressed output of many lengths, from a
+//! few bytes to several pages, written to a file. The file holds what was
+//! made and not a byte more, whatever the page still held behind it, and it
+//! is what the same input makes in memory.
+
+use std.fs
+use flate
+
+fn text(n: int, seed: int) -> List[byte] {
+    let words = ["page", "of", "the", "bits", "a", "tail", "word", "store"]
+    var out = List[byte]()
+    var x = seed
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        if x >> 22 & 3 == 0 {
+            (mut out).push((x >> 12 & 255) as byte)
+        } else {
+            for b in words[x >> 16 & 7].bytes() { if out.len < n { (mut out).push(b) } }
+        }
+    }
+    out
+}
+
+fn main() {
+    var least = 1 << 30
+    var most = 0
+    var n = 0
+    var step = 1
+    while n < 1200000 {
+        region trial {
+            let plain = text(n, n + 7)
+            var from = flate.input_bytes(plain, 65536)
+            var kept = flate.bits_bytes()
+            let _ = flate.deflate(mut from, mut kept, 1) else |_| { assert(false); return }
+            flate.bits_flush(mut kept) else |_| { assert(false); return }
+
+            var f = fs.create("tail.out") else |_| { assert(false); return }
+            from = flate.input_bytes(plain, 65536)
+            var w = flate.bits_file(f)
+            let _ = flate.deflate(mut from, mut w, 1) else |_| { assert(false); return }
+            flate.bits_flush(mut w) else |_| { assert(false); return }
+            fs.close(take f) else |_| {}
+
+            let made = kept.collected.len
+            if made < least { least = made }
+            if made > most { most = made }
+            assert(w.made == made && kept.made == made)
+            let size = fs.size("tail.out") else |_| { -1 }
+            if size != made { print("{n} bytes made {made}, the file holds {size}") }
+            assert(size == made)
+            var g = fs.open("tail.out") else |_| { assert(false); return }
+            var back = flate.input_file(g, 65536)
+            for i in 0..made {
+                let b = flate.read_byte(mut back) else |_| { assert(false); return }
+                assert(b == kept.collected[i] as int)
+            }
+            fs.close(take g) else |_| {}
+        }
+        n += step
+        step = step * 5 / 4 + 1
+    }
+    // Short of one page, and past two of them.
+    assert(least < 16 && most > 131072)
+    print("PASS bits-tail-clean")
+}

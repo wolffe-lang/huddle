@@ -38,6 +38,7 @@ REQUIRED = {
                     'member-next'],
     'span_test': ['match-every-span'],
     'page_test': ['deflate-page-full'],
+    'tail_test': ['bits-tail-clean'],
     'wide_cut_test': ['inflate-wide-cuts'],
     'widths_test': ['inflate-code-widths'],
 }
