@@ -661,24 +661,64 @@ fn fixed_bits(blk: Block, t: Tables) -> int {
     cost
 }
 
+// The bits that wait stay in hold, lowest first, and a symbol joins them
+// whole: a match with its length code, extra bits, distance code and extra
+// bits is 48 bits at most, and no more than 15 wait before it, so 63 are
+// enough. Once 16 or more wait, eight bytes go into the page in one move and
+// the whole ones among them count; what lies behind them is written again or
+// cut off before the page is handed on. While the page still grows, and in
+// its last eight bytes, whole bytes go one by one, so a page is handed on
+// full, as ever. The store is spelled out and tests its bounds in the loop
+// for the reason page_span gives; tools/copy-code reads the binary for it.
 fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Codes) -> () ! {io} {
+    var hold = w.acc as wrapping[i64]
+    var held = w.used
     for i in 0..blk.count {
         let s = blk.syms[i]
         if s < 512 {
-            put_bits(mut w, lit.values[s], lit.widths[s])?
+            hold = hold | lit.values[s] as wrapping[i64] << held as wrapping[i64]
+            held += lit.widths[s]
         } else {
             let length = s & 511
             let distance = s >> 9
             let lc = t.len_code[length]
-            put_bits(mut w, lit.values[lc + 257], lit.widths[lc + 257])?
-            let le = t.len_extra[lc]
-            if le > 0 { put_bits(mut w, length - t.len_base[lc], le)? }
             let dc = dist_code(t, distance)
-            put_bits(mut w, dist.values[dc], dist.widths[dc])?
-            let de = t.dist_extra[dc]
-            if de > 0 { put_bits(mut w, distance - t.dist_base[dc], de)? }
+            var bits = lit.values[lc + 257] as wrapping[i64]
+            var n = lit.widths[lc + 257]
+            bits = bits | (length - t.len_base[lc]) as wrapping[i64] << n as wrapping[i64]
+            n += t.len_extra[lc]
+            bits = bits | dist.values[dc] as wrapping[i64] << n as wrapping[i64]
+            n += dist.widths[dc]
+            bits = bits | (distance - t.dist_base[dc]) as wrapping[i64] << n as wrapping[i64]
+            n += t.dist_extra[dc]
+            hold = hold | bits << held as wrapping[i64]
+            held += n
+        }
+        let d = w.fill
+        if w.buf.len < 65536 || d < 0 || d > 65528 {
+            while held >= 8 {
+                emit(mut w, (hold & 255) as int)?
+                hold = hold >> 8
+                held -= 8
+            }
+        } else if held > 15 {
+            w.buf[d] = hold as int as byte
+            w.buf[d + 1] = (hold >> 8) as int as byte
+            w.buf[d + 2] = (hold >> 16) as int as byte
+            w.buf[d + 3] = (hold >> 24) as int as byte
+            w.buf[d + 4] = (hold >> 32) as int as byte
+            w.buf[d + 5] = (hold >> 40) as int as byte
+            w.buf[d + 6] = (hold >> 48) as int as byte
+            w.buf[d + 7] = (hold >> 56) as int as byte
+            let whole = held >> 3
+            w.fill = d + whole
+            w.made += whole
+            hold = hold >> (8 * whole) as wrapping[i64]
+            held = held & 7
         }
     }
+    w.acc = hold as int
+    w.used = held
     put_bits(mut w, lit.values[256], lit.widths[256])?
 }
 
