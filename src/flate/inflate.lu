@@ -115,7 +115,7 @@ fn prefixes(
             let entry = (meaning(symbols[offset], alphabet) | n) as wrapping[u32]
             while key < root.len {
                 root[key] = entry
-                key += 1 << n
+                key += if symbols.len == 1 then 1 else 1 << n
             }
             code += 1
             offset += 1
