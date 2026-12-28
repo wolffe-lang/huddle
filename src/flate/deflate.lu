@@ -701,7 +701,7 @@ fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Code
                 hold = hold >> 8
                 held -= 8
             }
-        } else if held > 15 {
+        } else if held > 16 {
             w.buf[d] = hold as int as byte
             w.buf[d + 1] = (hold >> 8) as int as byte
             w.buf[d + 2] = (hold >> 16) as int as byte
