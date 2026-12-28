@@ -695,7 +695,7 @@ fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Code
             held += n
         }
         let d = w.fill
-        if w.buf.len < 65536 || d < 0 || d > 65528 {
+        if w.buf.len < 65537 || d < 0 || d > 65528 {
             while held >= 8 {
                 emit(mut w, (hold & 255) as int)?
                 hold = hold >> 8
