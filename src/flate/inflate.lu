@@ -389,7 +389,7 @@ fn make(mut page: List[byte], at: int, value: int) {
 // else the longest up to 6. A stream cut short then makes exactly the bytes
 // GNU gzip's does before its unexpected end.
 fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> () ! InflateErrors {
-    let look = if fixed then 7 else lt.look
+    let look = if fixed then 9 else lt.look
     loop {
         var why = ROOM_GONE
         if r.pos + 9 <= r.end && o.used <= 65536 - ROUND && lt.root.len != 0 {
