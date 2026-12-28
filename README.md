@@ -227,11 +227,15 @@ bytes are one load.
 goes round to move bytes that need no decision each: from a file into its
 page, from there into the match ring, and in and out of stored blocks. Each
 path must move words, not single bytes, and the last page of output must
-be written without a copy of it first. A count cannot see what one round
+be written without a copy of it first. It also counts how the symbols
+of a block are written: hardly a call for each, and at most 0.6 stores for
+each byte; and it holds blocks made by hand, at every bit and at the page's
+end, to a writer that adds one bit at a time. A count cannot see what one round
 costs, so on Linux `tools/copy-code` reads the release binary: each path
 must hold a loop that loads eight or sixteen bytes and stores the same
 register, with no call and no single-byte store inside it. The reader
-of coded blocks must load its next eight bytes in one move.
+of coded blocks must load its next eight bytes in one move, and their
+writer must store them so.
 
 `tools/file-memory` compares the peak for 500 small files with the peak
 for one file that fills every buffer, compressing, decompressing, testing,
