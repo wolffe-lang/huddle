@@ -20,6 +20,10 @@ copy-code-bits is the reader of coded blocks: inside a loop it must load its
 next eight bytes in one move and shift that register up to join the bits in
 hand. Eight single loads would be shifted by constants instead.
 
+copy-code-put is the writer of coded blocks: inside a loop it must store a
+word into the page in one move, a word it made and did not load from a page.
+That it calls nothing for a symbol is counted by tools/bulk-work.
+
     tools/copy-code [--bin PATH]
 """
 import argparse
@@ -111,6 +115,25 @@ def word_of_bits(body):
     return ''
 
 
+
+def word_made(body):
+    """A word stored inside a loop that no load just before it brought, as text, or ''."""
+    index = {address: n for n, (address, _) in enumerate(body)}
+    loops = []
+    for n, (_, text) in enumerate(body):
+        jump = re.match(r'j[a-z]+ (?:0x)?([0-9a-f]+)\b', text)
+        if jump and index.get(int(jump[1], 16), n + 1) <= n:
+            loops.append((index[int(jump[1], 16)], n))
+    for n, (address, text) in enumerate(body):
+        store = STORE.match(text)
+        if not store or not any(start <= n <= end for start, end in loops):
+            continue
+        before = [LOAD.match(earlier) for _, earlier in body[max(0, n - 8):n]]
+        if not any(load and load[1] == store[1] for load in before):
+            return '%s; at %x' % (text, address)
+    return ''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--bin', type=Path, default=ROOT / 'target/release/huddle')
@@ -132,6 +155,10 @@ def main():
     seen = [(name, word_of_bits(body)) for name in ('quick', 'compressed') for body in found.get(name, [])]
     good = [name + ': ' + word for name, word in seen if word]
     print('PASS copy-code-bits ' + good[0] if good else 'FAIL copy-code-bits no word of bits in one move')
+    failed += not good
+    seen = [(name, word_made(body)) for name in ('write_symbols', 'write_dynamic', 'block_out') for body in found.get(name, [])]
+    good = [name + ': ' + word for name, word in seen if word]
+    print('PASS copy-code-put ' + good[0] if good else 'FAIL copy-code-put no word of bits stored in one move')
     failed += not good
     return int(failed != 0)
 
