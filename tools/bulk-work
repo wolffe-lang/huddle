@@ -7,6 +7,12 @@ times it goes round for them, or pushes one; a path that moves words does so
 an eighth as often, and a path that moves one byte at a time fails. The
 shipping codec has no counters.
 
+The writer of symbols is counted too: calls of put_bits a symbol, and stores
+into the page a byte, for a text at level 1. A second program gives it blocks
+made by hand, with codes of every width and a symbol of 48 bits, at each bit
+and at the page's end, and holds what comes out to a writer that adds one bit
+at a time; and it notes the size of each write to a file, also when one fails.
+
     tools/bulk-work [--release]
 """
 import argparse
@@ -20,6 +26,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SIZE = 1000000
+CALLS, STORES = 0.15, 0.60
+# Writes, those of a whole page, the size of the last, the file's size after it, and whether it failed.
+PAGES = ['5 4 37796 299940 false', '2 2 65536 65536 true']
 PROBE = '''//! member: false
 use std.fs
 use flate
@@ -84,6 +93,212 @@ fn main() {
     deflate_file(mut d)
 }
 '''.replace('SIZE', str(SIZE))
+SYMBOLS = '''//! member: false
+
+use std.fs
+use flate
+
+fn text(n: int) -> List[byte] {
+    let words = [
+        "the",
+        "of",
+        "a",
+        "page",
+        "stream",
+        "in",
+        "table",
+        "distance",
+        "to",
+        "is",
+        "length",
+        "code",
+        "and",
+        "window",
+        "that",
+        "literal",
+    ]
+    var out = List[byte]()
+    var x = 11
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        for b in words[x >> 16 & 15].bytes() { (mut out).push(b) }
+        if x >> 20 & 7 == 0 {
+            for b in "{x >> 12 & 4095}".bytes() { (mut out).push(b) }
+        }
+        (mut out).push((if x >> 23 & 15 == 0 then 10 else 32) as byte)
+    }
+    out
+}
+
+// The second text goes into a page that has its whole length already.
+fn work(plain: List[byte]) {
+    var d = flate.deflater(8192)
+    var w = flate.bits_discard()
+    for round in 0..2 {
+        let (made, calls, stores, symbols) = (w.made, w.puts, w.emits + w.words, w.symbols)
+        var r = flate.input_bytes(plain, 65536)
+        let _ = flate.deflate_next(mut d, mut r, mut w, flate.effort(1)) else |_| {
+            assert(false)
+            return
+        }
+        if round == 1 {
+            print(
+                "BITS {w.made - made} {w.puts - calls} {w.emits + w.words - stores} {w.symbols - symbols}",
+            )
+        }
+    }
+}
+
+struct Plain {
+    out: List[byte],
+    hold: int,
+    n: int,
+}
+
+fn bit(mut p: Plain, b: int) {
+    p.hold = p.hold | b << p.n
+    p.n += 1
+    if p.n == 8 {
+        (mut p.out).push(p.hold as byte)
+        p.hold = 0
+        p.n = 0
+    }
+}
+
+fn low_first(mut p: Plain, value: int, width: int) {
+    for i in 0..width { bit(mut p, value >> i & 1) }
+}
+
+fn zeros(n: int) -> List[int] {
+    var out = List[int]()
+    for _ in 0..n { (mut out).push(0) }
+    out
+}
+
+// Blocks whose codes run from 1 to 15 bits, begun after ahead bytes and lead
+// bits, first with the literal of slot early so many times over and a match
+// of 257 from 32768 back, which takes 48 bits in turn 2. True when the
+// page's bytes are those of the plain writer.
+fn golden(t: flate.Tables, turn: int, ahead: int, lead: int, early: int, times: int) -> bool {
+    let widths = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15]
+    // Five literals, ten lengths and the end; sixteen distances, the longest
+    // among them. The slots take each width in turn.
+    let shown = [97, 98, 99, 100, 101, 257, 264, 265, 269, 273, 277, 281, 283, 284, 285, 256]
+    let lengths = [0, 0, 0, 0, 0, 3, 10, 12, 22, 41, 82, 162, 226, 257, 258, 0]
+    let reach = [1, 2, 4, 6, 12, 24, 48, 96, 192, 384, 768, 3072, 6144, 12288, 24576, 32768]
+    var lit = zeros(286)
+    var dist = zeros(30)
+    for slot in 0..16 {
+        lit[shown[slot]] = widths[(slot + turn) % 16]
+        dist[flate.dist_code(t, reach[slot])] = widths[(slot * 7 + turn * 3) % 16]
+    }
+    let lits = flate.codes(take lit)
+    let dists = flate.codes(take dist)
+    var blk = flate.block(8192)
+    var p = Plain { out: List[byte](), hold: 0, n: 0 }
+    var w = flate.bits_bytes()
+    for i in 0..ahead {
+        flate.put_bits(mut w, i & 255, 8) else |_| { return false }
+        low_first(mut p, i & 255, 8)
+    }
+    flate.put_bits(mut w, 85 & (1 << lead) - 1, lead) else |_| { return false }
+    low_first(mut p, 85, lead)
+    for i in 0 - times - 1..96 {
+        var slot = (i * 5 + i / 16 + turn) % 15
+        var far = (i * 3 + i / 16 * 5 + turn) % 16
+        if i < 0 {
+            slot = if i == -1 then 13 else early
+            far = 15
+        }
+        low_first(mut p, lits.values[shown[slot]], lits.widths[shown[slot]])
+        if lengths[slot] == 0 {
+            flate.add_literal(mut blk, shown[slot])
+        } else {
+            let length = lengths[slot]
+            let distance = reach[far]
+            flate.add_match(mut blk, t, length, distance)
+            let lc = t.len_code[length]
+            assert(lc + 257 == shown[slot])
+            low_first(mut p, length - t.len_base[lc], t.len_extra[lc])
+            let dc = flate.dist_code(t, distance)
+            low_first(mut p, dists.values[dc], dists.widths[dc])
+            low_first(mut p, distance - t.dist_base[dc], t.dist_extra[dc])
+        }
+    }
+    low_first(mut p, lits.values[256], lits.widths[256])
+    flate.write_symbols(mut w, blk, t, lits, dists) else |_| { return false }
+    if w.used != p.n || w.acc != p.hold || w.made != p.out.len { return false }
+    flate.bits_flush(mut w) else |_| { return false }
+    if w.collected.len != p.out.len { return false }
+    for i in 0..p.out.len {
+        if w.collected[i] != p.out[i] { return false }
+    }
+    true
+}
+
+// The sizes handed to a file, the last of them refused when stop says so.
+fn sizes(plain: List[byte], stop: int) {
+    var g = fs.create("sizes") else |_| { assert(false); return }
+    var d = flate.deflater(8192)
+    var r = flate.input_bytes(plain, 65536)
+    var w = flate.bits_file(g)
+    w.stop = stop
+    var failed = false
+    let _ = flate.deflate_next(mut d, mut r, mut w, flate.effort(1)) else |_| {
+        failed = true
+        flate.Deflated { crc: 0, size: 0 }
+    }
+    if !failed { flate.bits_flush(mut w) else |_| { failed = true } }
+    fs.close(take g) else |_| {}
+    print("SIZES {w.writes} {w.whole} {w.last} {fs.size("sizes") else 0} {failed}")
+}
+
+fn main() {
+    let plain = text(TEXT)
+    work(plain)
+    let t = flate.tables()
+    var good = true
+    for turn in 0..48 {
+        region trial {
+            if !golden(t, turn, 0, turn % 8, 0, 0) {
+                good = false
+                print("golden: turn {turn} at 0")
+            }
+            if !golden(t, turn, 65536 + turn, turn % 8, 0, 0) {
+                good = false
+                print("golden: turn {turn} in a whole page")
+            }
+        }
+    }
+    // The page's end at each byte of the symbols, growing and whole.
+    for back in 0..40 {
+        for ahead in [65536 - back, 131072 - back] {
+            region trial {
+                if !golden(t, back, ahead, back % 8, 0, 0) {
+                    good = false
+                    print("golden: turn {back} at {ahead}")
+                }
+            }
+        }
+    }
+    // The 48-bit match with every count of bits waiting before it, 0 to 15.
+    for lead in 0..8 {
+        for early in 0..5 {
+            for times in 0..3 {
+                region trial {
+                    if !golden(t, 2, 65536 + 9, lead, early, times) {
+                        good = false
+                        print("golden: {lead} bits and literal {early} {times} times")
+                    }
+                }
+            }
+        }
+    }
+    print("GOLDEN {good}")
+    sizes(plain, 0)
+    sizes(plain, 2)
+}
+'''.replace('TEXT', str(SIZE))
 WRITE = '''
 fn counted_write(mut count: int, mut f: fs.File, part: List[byte]) -> () ! {invalid, io} {
     count += part.len
@@ -137,20 +352,42 @@ def build(work, release):
     stream = stream.replace('fs.read_into(', 'counted_read(mut r.pushed, ') + READ
     (work / 'flate/stream.lu').write_text(stream)
     deflate = (work / 'flate/deflate.lu').read_text()
-    deflate = fields(deflate, 'BitOutput', True, 'emits', 'sliced')
+    deflate = fields(deflate, 'BitOutput', True, 'emits', 'sliced', 'puts', 'words', 'symbols', 'stop', 'writes', 'whole',
+                     'last', 'entered')
     deflate = fields(deflate, 'Window', False, 'trips')
     deflate = trips(deflate, 'read_ahead', 'win.trips')
     deflate = entry(deflate, 'fn emit(', 'w.emits')
+    deflate = entry(deflate, 'pub fn put_bits(', 'w.puts')
+    # A word into the page is spelled as eight bytes; the first of them counts.
+    start = deflate.index('\nfn write_symbols(')
+    end = deflate.index('\n}\n', start)
+    body = re.sub(r'^( +)w\.buf\[(\w+)\] = .*$', r'\g<0>\n\1w.words += 1', deflate[start:end], flags=re.M)
+    deflate = deflate[:start] + body + deflate[end:]
+    deflate = entry(deflate, 'fn write_symbols(', 'w.symbols += blk.count + 1; w.entered')
+    deflate = once(deflate, '    if w.to_file {\n', '''    if w.to_file {
+        w.writes += 1
+        w.last = w.fill
+        if w.fill == 65536 { w.whole += 1 }
+        if w.writes == w.stop { return io }
+''')
+    for name in ('fn write_symbols(', 'fn add_literal(', 'fn add_match(', 'fn block(', 'fn codes(', 'fn tables(', 'fn dist_code(',
+                 'struct Block {', 'struct Codes {', 'struct Tables {'):
+        deflate = once(deflate, '\n' + name, '\npub ' + name)
     if deflate.count('fs.write_chunk(mut w.file, w.buf)') != 1:
         raise ValueError('page write changed')
     deflate = re.sub(r'fs\.write_chunk\(mut w\.file, (?!w\.buf\))', 'counted_write(mut w.sliced, mut w.file, ', deflate) + WRITE
     (work / 'flate/deflate.lu').write_text(deflate)
     (work / 'probe.lu').write_text(PROBE)
+    (work / 'symbols.lu').write_text(SYMBOLS)
     (work / 'data').write_bytes(random.Random(5).randbytes(SIZE))
     env = dict(os.environ, SHELL='/bin/sh', HOME=str(work), TMPDIR=str(work), WOLF_STD=str(ROOT / '.wolf-bin/std'))
     flags = ['--release'] if release else []
-    subprocess.run([ROOT / '.wolf-bin/wolf', 'build', *flags, 'probe.lu', '-o', 'probe'], cwd=work, env=env, check=True)
-    return subprocess.check_output([work / 'probe'], cwd=work, env=env, text=True)
+    said = []
+    for name in ('probe', 'symbols'):
+        subprocess.run([ROOT / '.wolf-bin/wolf', 'build', *flags, name + '.lu', '-o', name], cwd=work, env=env, check=True)
+        # A program that fails still says what it saw before; its rows are then red by name.
+        said.append(subprocess.run([work / name], cwd=work, env=env, stdout=subprocess.PIPE, text=True).stdout)
+    return said
 
 
 def main():
@@ -159,7 +396,7 @@ def main():
     release = parser.parse_args().release
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as tmp:
-        said = build(Path(tmp), release)
+        said, symbols = build(Path(tmp), release)
     found = re.fullmatch(r'STORED 1 (\d+) (\d+)\nSTORED 65535 (\d+) (\d+)\nDEFLATE (\d+) (\d+) (\d+)\nTAIL (\d+)\n', said)
     if not found:
         raise ValueError('missing work counts: %r' % said)
@@ -167,6 +404,10 @@ def main():
     words = SIZE // 8 + 64
     # Each block's header takes 5 bytes: 3 bits padded to a byte, LEN and NLEN.
     data = max(0, emits - 5 * -(-SIZE // 8192))
+    bits = re.search(r'^BITS (\d+) (\d+) (\d+) (\d+)$', symbols, re.M)
+    made, calls, stores, count = map(int, bits.groups()) if bits else (1, 1, 1, 1)
+    golden = re.findall(r'^GOLDEN (\w+)$', symbols, re.M)
+    sizes = re.findall(r'^SIZES (.*)$', symbols, re.M)
     failed = 0
     for name, good, got, want in (
             ('bulk-control', puts1 <= 1 and 4 <= reads1 <= 5, '%d puts %d reads' % (puts1, reads1), 'one byte moved'),
@@ -174,7 +415,13 @@ def main():
             ('ring-copy-work', 0 < ring <= words, ring, 'at most %d' % words),
             ('stored-read-work', puts <= 16 and reads <= 16, '%d puts %d reads' % (puts, reads), 'at most 16 of each'),
             ('stored-write-work', emits > 0 and data <= 64, data, 'at most 64'),
-            ('output-tail-work', tail == 0, tail, '0 bytes copied')):
+            ('output-tail-work', tail == 0, tail, '0 bytes copied'),
+            ('bits-call-work', count > 100000 and calls <= CALLS * count, '%.3f a symbol' % (calls / count),
+             'at most %.2f' % CALLS),
+            ('bits-store-work', made > 100000 and 0 < stores <= STORES * made, '%.3f a byte' % (stores / made),
+             'at most %.2f' % STORES),
+            ('bits-golden', golden == ['true'], ' '.join(golden) or 'nothing', 'true'),
+            ('bits-page-sizes', sizes == PAGES, '; '.join(sizes) or 'nothing', '; '.join(PAGES))):
         print('%s %s got=%s want=%s' % ('PASS' if good else 'FAIL', name, got, want))
         failed += not good
     return int(failed != 0)
