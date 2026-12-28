@@ -694,6 +694,7 @@ fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Code
             hold = hold | bits << held as wrapping[i64]
             held += n
         }
+        put_bits(mut w, 0, 0)?
         let d = w.fill
         if w.buf.len < 65536 || d < 0 || d > 65528 {
             while held >= 8 {
