@@ -340,46 +340,6 @@ fn read_ahead(mut r: Input, mut win: Window) -> () ! {io} {
             (mut win.ring).push(r.buf[r.pos + i])
             i += 1
         }
-        // Words once both the ring and the input page have their whole length:
-        // up to the ring's end, then the word across it, and at last a word
-        // that overlaps bytes just written when the end is uneven. The loop
-        // is spelled out for the reason page_span gives, and tests the two
-        // lengths itself because both lists are fields here.
-        if n - i >= 8 && win.ring.len >= RING && r.buf.len >= 65544 {
-            while n - i >= 8 {
-                while i + 8 <= n {
-                    let d = at + i & RING_MASK
-                    let s = r.pos + i
-                    if win.ring.len < 131072 || r.buf.len < 65544 { break }
-                    if d > 131064 || s < 0 || s > 65536 { break }
-                    let v = wide(r.buf[s]) |
-                        wide(r.buf[s + 1]) << 8 |
-                        wide(r.buf[s + 2]) << 16 |
-                        wide(r.buf[s + 3]) << 24 |
-                        wide(r.buf[s + 4]) << 32 |
-                        wide(r.buf[s + 5]) << 40 |
-                        wide(r.buf[s + 6]) << 48 |
-                        wide(r.buf[s + 7]) << 56
-                    win.ring[d] = v as int as byte
-                    win.ring[d + 1] = (v >> 8) as int as byte
-                    win.ring[d + 2] = (v >> 16) as int as byte
-                    win.ring[d + 3] = (v >> 24) as int as byte
-                    win.ring[d + 4] = (v >> 32) as int as byte
-                    win.ring[d + 5] = (v >> 40) as int as byte
-                    win.ring[d + 6] = (v >> 48) as int as byte
-                    win.ring[d + 7] = (v >> 56) as int as byte
-                    i += 8
-                }
-                if n - i >= 8 {
-                    wrap_word(mut win.ring, at + i, word_at(r.buf, r.pos + i))
-                    i += 8
-                }
-            }
-            if i < n {
-                wrap_word(mut win.ring, at + n - 8, word_at(r.buf, r.pos + n - 8))
-                i = n
-            }
-        }
         while i < n {
             win.ring[at + i & RING_MASK] = r.buf[r.pos + i]
             i += 1
