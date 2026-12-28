@@ -446,7 +446,7 @@ pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
             let length = read_byte(mut r)? + 256 * read_byte(mut r)?
             let inverse = read_byte(mut r)? + 256 * read_byte(mut r)?
             if length + inverse != 65535 { return invalid }
-            put_from(mut o, mut r, length)?
+            for _ in 0..length { put(mut o, read_byte(mut r)? as byte)? }
         } else if kind == 3 {
             return invalid
         } else {
