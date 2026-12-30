@@ -1062,7 +1062,6 @@ fn main() {
             var s = 0
             region operand {
                 if f == "-" {
-                    let_signals_be(mut run)
                     s = decompress_stdin(prog, o, mut page, mut input, mut run)
                 } else {
                     s = decompress_file(prog, o, f, mut page, mut input, mut read_one, mut run)
