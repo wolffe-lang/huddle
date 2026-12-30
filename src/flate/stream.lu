@@ -300,31 +300,7 @@ fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
     } else {
         let from = start + 65536 - distance
         var i = 0
-        if distance >= 8 {
-            while i < n {
-                if buf.len < 65536 { break }
-                let d = start + i
-                let s = from + i & 65535
-                if d < 0 || d > 65528 || s > 65528 { break }
-                let v = wide(buf[s]) |
-                    wide(buf[s + 1]) << 8 |
-                    wide(buf[s + 2]) << 16 |
-                    wide(buf[s + 3]) << 24 |
-                    wide(buf[s + 4]) << 32 |
-                    wide(buf[s + 5]) << 40 |
-                    wide(buf[s + 6]) << 48 |
-                    wide(buf[s + 7]) << 56
-                buf[d] = v as int as byte
-                buf[d + 1] = (v >> 8) as int as byte
-                buf[d + 2] = (v >> 16) as int as byte
-                buf[d + 3] = (v >> 24) as int as byte
-                buf[d + 4] = (v >> 32) as int as byte
-                buf[d + 5] = (v >> 40) as int as byte
-                buf[d + 6] = (v >> 48) as int as byte
-                buf[d + 7] = (v >> 56) as int as byte
-                i += 8
-            }
-        } else if n >= 16 && (distance == 1 || distance == 2 || distance == 4) {
+        if n >= 16 && (distance == 1 || distance == 2 || distance == 4) {
             // The pattern once, then a product that repeats it through the
             // word. Turned by its own length the word is itself again; the
             // loop turns it all the same, because the compiler takes a word
