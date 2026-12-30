@@ -281,7 +281,7 @@ fn code_order() -> List[int] {
 // The next code length's symbol: one lookup while the chunk holds two bytes,
 // which a code of up to 7 bits never leaves, else bit by bit.
 fn length_code(mut r: Input, t: Tree) -> int ! InflateErrors {
-    if r.pos + 1 < r.end && t.width != 0 {
+    if r.pos + 1 < r.end && t.width == 0 {
         let two = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
         let code = t.cells[two >> r.bit & (1 << t.width) - 1] as int
         if code != 0 {
