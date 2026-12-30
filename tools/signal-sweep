@@ -13,6 +13,8 @@ first and the second.
 
 file-calls-signals counts instead: listening for signals is set up for a run
 and not for every file, and each file still has its three looks for one.
+file-calls-names-* count how often a file is looked up by its name, and that
+its owner and mode are set through the open file and never by name.
 
     tools/signal-sweep [--bin PATH]
 """
@@ -120,6 +122,8 @@ int main(int argc, char **argv) {
 }
 '''
 READ, SIGACTION, EXIT_GROUP = 0, 13, 231
+# stat, fstat, lstat, access, newfstatat, faccessat, statx, faccessat2; chmod, chown, lchown, fchownat, fchmodat, fchmodat2.
+LOOKS, CHANGES = (4, 5, 6, 21, 262, 269, 332, 439), (90, 92, 94, 260, 268, 452)
 
 
 def fresh(where, packed):
@@ -219,26 +223,45 @@ def sweep(tracer, binary, row, packed, ignored, passed=False):
     return good
 
 
-def file_calls(tracer, binary):
-    """What one more small file costs in calls: a run over 30 less one over 10, for each of the 20."""
+def each_file(tracer, binary, row, options, packed, made):
+    """The calls one more small file costs, by number: a run over 30 less one
+    over 10, for each of the 20. None, and said so, when a run went wrong."""
     seen = []
     for files in (10, 30):
         where = WORK / 'files'
         shutil.rmtree(where, ignore_errors=True)
         where.mkdir(parents=True)
-        names = ['f%02d.gz' % i for i in range(files)]
+        names = ['f%02d%s' % (i, '.gz' if packed else '') for i in range(files)]
         for name in names:
-            (where / name).write_bytes(gzip.compress(DATA['one'], 6, mtime=0))
-        numbers, calls, said = traced(tracer, binary, ['-d', '-k'] + names, 0, False)
-        if numbers[1] != 0 or len(os.listdir(where)) != 2 * files:
-            print('FAIL file-calls-signals: a run over %d files ended with %d, %s' % (files, numbers[1], said[:200]))
-            return False
+            (where / name).write_bytes(gzip.compress(DATA['one'], 6, mtime=0) if packed else DATA['one'])
+        numbers, calls, said = traced(tracer, binary, options + names, 0, False)
+        if numbers[1] != 0 or len(os.listdir(where)) != (2 if made else 1) * files:
+            print('FAIL %s: a run over %d files ended with %d, %s' % (row, files, numbers[1], said[:200]))
+            return None
         seen.append(calls)
-    each = {n: (seen[1].get(n, 0) - seen[0].get(n, 0)) / 20 for n in set(seen[0]) | set(seen[1])}
-    good = each.get(SIGACTION, 0) <= 0.1 and each.get(READ, 0) >= 5
-    print('%s file-calls-signals: for each file rt_sigaction %.2f (at most 0.10), read %.2f (at least 5), rt_sigprocmask %.2f' %
-          ('PASS' if good else 'FAIL', each.get(SIGACTION, 0), each.get(READ, 0), each.get(14, 0)))
-    return good
+    return {n: (seen[1].get(n, 0) - seen[0].get(n, 0)) / 20 for n in set(seen[0]) | set(seen[1])}
+
+
+def file_calls(tracer, binary):
+    """The rows that count calls."""
+    good = []
+    for row, options, packed, made in (('decompress', ['-d', '-k'], True, True), ('compress', ['-k'], False, True),
+                                       ('test', ['-t'], True, False)):
+        each = each_file(tracer, binary, 'file-calls-' + row, options, packed, made)
+        if each is None:
+            good.append(False)
+            continue
+        looks, changes = (sum(each.get(n, 0) for n in numbers) for numbers in (LOOKS, CHANGES))
+        fine = looks <= 1 and changes == 0
+        print('%s file-calls-names-%s: for each file %.2f looks at a file (at most 1), owner or mode by name %.2f (none)' %
+              ('PASS' if fine else 'FAIL', row, looks, changes))
+        good.append(fine)
+        if row == 'decompress':
+            fine = each.get(SIGACTION, 0) <= 0.1 and each.get(READ, 0) >= 5
+            print('%s file-calls-signals: for each file rt_sigaction %.2f (at most 0.10), read %.2f (at least 5), rt_sigprocmask %.2f' %
+                  ('PASS' if fine else 'FAIL', each.get(SIGACTION, 0), each.get(READ, 0), each.get(14, 0)))
+            good.append(fine)
+    return all(good)
 
 
 def main():
