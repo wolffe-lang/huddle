@@ -586,13 +586,13 @@ fn decompress_file(
         fs.close(take f) else |_| {}
         return there
     }
-    let watch = listen_while_writing(mut run)
     var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
-        let failed = create_error(prog, out, watch)
+        let failed = create_error(prog, out, 0)
         fs.close(take f) else |_| {}
         return failed
     }
     flate.input_restart(mut input, f)
+    let watch = listen_while_writing(mut run)
     input.watch = watch
     let marker = if o.verbose then "{shown(path)}:\t" else ""
     let rep = gz.decode_next(
@@ -817,13 +817,13 @@ fn compress_file(
         return there
     }
     read_one = true
-    let watch = listen_while_writing(mut run)
     var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
-        let failed = create_error(prog, out, watch)
+        let failed = create_error(prog, out, 0)
         fs.close(take f) else |_| {}
         return failed
     }
     flate.input_restart(mut input, f)
+    let watch = listen_while_writing(mut run)
     input.watch = watch
     var packed = flate.bits_file(w)
     var failed = false
