@@ -8,15 +8,56 @@
 /// or write.
 pub error InflateErrors = {truncated, invalid, io}
 
-// root is looked up with the next bits of the input and says what the code
-// there means (meaning, below), with its width in the low four bits; zero
-// means the code is longer. look is how many bits a cut stream must still
-// hold before a symbol, which does not follow the width of root.
+// One alphabet of a block. cells is looked up with the next width bits of the
+// input and says what the code there means (meaning, below), with its width in
+// the low four bits; zero means the code is longer. A width of zero is no
+// table. look is how many bits a cut stream must still hold before a symbol,
+// which does not follow the width. The lists keep their length from block to
+// block: only the first used symbols and 1 << width cells are this block's.
 struct Tree {
     counts: List[int],
+    starts: List[int],
     symbols: List[int],
-    root: List[wrapping[u32]],
+    used: int,
+    cells: List[wrapping[u32]],
+    width: int,
     look: int,
+}
+
+/// The tables of the block being read, kept from one stream to the next. fixed
+/// says that lit and dist hold the fixed codes. Nothing is set aside before
+/// the first block that needs it.
+pub struct Inflater {
+    order: List[int],
+    lengths: List[int],
+    codes: Tree,
+    lit: Tree,
+    dist: Tree,
+    fixed: bool,
+}
+
+fn no_tree() -> Tree {
+    Tree {
+        counts: List[int](),
+        starts: List[int](),
+        symbols: List[int](),
+        used: 0,
+        cells: List[wrapping[u32]](),
+        width: 0,
+        look: 0,
+    }
+}
+
+/// An Inflater for any number of streams, one after the other.
+pub fn inflater() -> Inflater {
+    Inflater {
+        order: code_order(),
+        lengths: List[int](),
+        codes: no_tree(),
+        lit: no_tree(),
+        dist: no_tree(),
+        fixed: false,
+    }
 }
 
 // Bits of an entry: a width in 0-3, the count of extra bits in 4-7, then
@@ -48,92 +89,151 @@ fn zeros(n: int) -> List[int] {
 
 // Code-space accounting refuses an oversubscribed set before any lookup.
 // An incomplete set is legal only for a single one-bit data symbol, or an
-// empty distance alphabet; the code-length alphabet must be complete.
-fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {
-    var counts = zeros(16)
+// empty distance alphabet; the code-length alphabet must be complete. The
+// lengths are those of the list from index from up to to.
+fn tree(mut t: Tree, lengths: List[int], from: int, to: int, alphabet: int) -> () ! {invalid} {
+    if t.counts.len == 0 {
+        (mut t.counts).reserve(16)
+        (mut t.starts).reserve(16)
+        for _ in 0..16 {
+            (mut t.counts).push(0)
+            (mut t.starts).push(0)
+        }
+    }
+    for n in 0..16 { t.counts[n] = 0 }
     var used = 0, longest = 0
-    for n in lengths {
+    for i in from..to {
+        let n = lengths[i]
         if n < 0 || n > 15 { return invalid }
         if n > longest { longest = n }
         if n != 0 {
-            counts[n] += 1
+            t.counts[n] += 1
             used += 1
         }
     }
     var remaining = 1
     for n in 1..16 {
-        remaining = remaining * 2 - counts[n]
+        remaining = remaining * 2 - t.counts[n]
         if remaining < 0 { return invalid }
     }
     if remaining != 0 {
-        if !(alphabet == 2 && used == 0) && !(alphabet != 0 && used == 1 && counts[1] == 1) {
+        if !(alphabet == 2 && used == 0) && !(alphabet != 0 && used == 1 && t.counts[1] == 1) {
             return invalid
         }
     }
-    var next = zeros(16)
-    for n in 2..16 { next[n] = next[n - 1] + counts[n - 1] }
-    var symbols = zeros(used)
-    for i in 0..lengths.len {
+    t.starts[1] = 0
+    for n in 2..16 { t.starts[n] = t.starts[n - 1] + t.counts[n - 1] }
+    if t.symbols.len < used {
+        (mut t.symbols).reserve(if alphabet == 1 then 288 else 32)
+        while t.symbols.len < used { (mut t.symbols).push(0) }
+    }
+    for i in from..to {
         let n = lengths[i]
         if n != 0 {
-            symbols[next[n]] = i
-            next[n] += 1
+            let at = t.starts[n]
+            t.symbols[at] = i - from
+            t.starts[n] = at + 1
         }
     }
     let limit = if alphabet == 1 then 9 else 6
-    let look = if longest < limit then longest else limit
-    let most = if alphabet == 1 then 11 else 9
-    let width = if longest < most then longest else most
-    var root = List[wrapping[u32]]()
+    let most = if alphabet == 1 then 11 else if alphabet == 2 then 9 else 7
+    t.used = used
+    t.look = if longest < limit then longest else limit
     // One distance alone has a table too: a block that repeats one pattern
     // has no other. The bit that is no code stays zero there.
-    if alphabet == 1 && used > 1 || alphabet == 2 && used > 0 {
-        root = prefixes(counts, symbols, width, alphabet)
+    t.width = if used > 1 || alphabet == 2 && used > 0 {
+        (if longest < most then longest else most)
+    } else {
+        0
     }
-    Tree { counts: counts, symbols: symbols, root: root, look: look }
+    if t.width > 0 {
+        let room = if alphabet == 1 then 2048 else 512
+        if t.cells.len < room {
+            (mut t.cells).reserve(room)
+            while t.cells.len < room { (mut t.cells).push(0) }
+        }
+        prefixes(mut t, alphabet)
+    }
 }
 
-// Enumerate canonical codes in the same order as symbol. The first bit
-// read is the high bit of a code but the low bit of the lookup key.
-// Repeat short codes for all suffixes. Zero means the code is longer.
-fn prefixes(
-    counts: List[int],
-    symbols: List[int],
-    width: int,
-    alphabet: int,
-) -> List[wrapping[u32]] {
-    var root = List[wrapping[u32]]()
-    // At its whole size at once: a list that grows leaves every smaller copy
-    // behind until the block's region ends.
-    (mut root).reserve(1 << width)
-    for _ in 0..1 << width { (mut root).push(0) }
-    var code = 0, offset = 0
-    for n in 1..width + 1 {
-        for _ in 0..counts[n] {
-            var key = 0
-            for b in 0..n { key = key * 2 + (code >> b & 1) }
-            let entry = (meaning(symbols[offset], alphabet) | n) as wrapping[u32]
-            while key < root.len {
-                root[key] = entry
-                key += 1 << n
-            }
-            code += 1
-            offset += 1
+// The first size cells again behind themselves, four a move. The bounds are
+// constants, tested once a round, for the reason page_span gives: held to
+// cells.len, each cell is tested and stored alone. So there are two loops,
+// one for each length a table has; tools/copy-code reads the binary for them.
+fn double(mut cells: List[wrapping[u32]], size: int) {
+    var i = 0
+    if size <= 256 {
+        while i + 4 <= size {
+            if cells.len < 512 { break }
+            let d = size + i
+            if i < 0 || i > 508 || d < 0 || d > 508 { break }
+            let a = cells[i]
+            let b = cells[i + 1]
+            let c = cells[i + 2]
+            let e = cells[i + 3]
+            cells[d] = a
+            cells[d + 1] = b
+            cells[d + 2] = c
+            cells[d + 3] = e
+            i += 4
         }
-        code *= 2
+    } else {
+        while i + 4 <= size {
+            if cells.len < 2048 { break }
+            let d = size + i
+            if i < 0 || i > 2044 || d < 0 || d > 2044 { break }
+            let a = cells[i]
+            let b = cells[i + 1]
+            let c = cells[i + 2]
+            let e = cells[i + 3]
+            cells[d] = a
+            cells[d + 1] = b
+            cells[d + 2] = c
+            cells[d + 3] = e
+            i += 4
+        }
     }
-    root
+    while i < size {
+        cells[size + i] = cells[i]
+        i += 1
+    }
+}
+
+// The table of t, made by doubling. Codes come in canonical order, as in
+// symbol. The first bit read is the high bit of a code but the low bit of
+// the lookup key, so a code of n bits has its key in the first 1 << n cells;
+// copying these behind themselves repeats every code so far for the next bit
+// of what follows it, and leaves zero what is no code yet. A key is stepped
+// on to the next code's from its high end, and a wider code only adds a zero
+// there. Every cell is written from the first, whatever the last block left.
+fn prefixes(mut t: Tree, alphabet: int) {
+    t.cells[0] = 0
+    var key = 0, offset = 0, size = 1
+    for n in 1..t.width + 1 {
+        double(mut t.cells, size)
+        for _ in 0..t.counts[n] {
+            t.cells[key] = (meaning(t.symbols[offset], alphabet) | n) as wrapping[u32]
+            offset += 1
+            var bit = size
+            while key & bit != 0 {
+                key -= bit
+                bit = bit >> 1
+            }
+            key = key | bit
+        }
+        size *= 2
+    }
 }
 
 // Two buffered bytes give nine to sixteen bits; an entry wider than those is
 // no hit. Nine are enough for the member reader's lookahead requirement, so
 // a hit meets it. Never refill here: on a miss leave both cursors to the
 // original reader. The entry, or -1.
-fn prefix(mut r: Input, root: List[wrapping[u32]]) -> int {
-    if r.pos + 1 >= r.end || root.len == 0 { return -1 }
+fn prefix(mut r: Input, t: Tree) -> int {
+    if r.pos + 1 >= r.end || t.width == 0 { return -1 }
     let pair = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
-    let key = pair >> r.bit & root.len - 1
-    let entry = root[key] as int
+    let key = pair >> r.bit & (1 << t.width) - 1
+    let entry = t.cells[key] as int
     let end = r.bit + (entry & 15)
     if entry == 0 || end > 16 { return -1 }
     r.pos += end >> 3
@@ -142,7 +242,7 @@ fn prefix(mut r: Input, root: List[wrapping[u32]]) -> int {
 }
 
 fn symbol(mut r: Input, t: Tree) -> int ! InflateErrors {
-    if t.symbols.len == 0 { return invalid }
+    if t.used == 0 { return invalid }
     var code = 0, first = 0, offset = 0
     for n in 1..16 {
         code = code * 2 + read_bit(mut r)?
@@ -178,25 +278,69 @@ fn code_order() -> List[int] {
     [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 }
 
-fn dynamic(mut r: Input) -> (Tree, Tree) ! InflateErrors {
+// The next code length's symbol: one lookup while the chunk holds two bytes,
+// which a code of up to 7 bits never leaves, else bit by bit.
+fn length_code(mut r: Input, t: Tree) -> int ! InflateErrors {
+    if r.pos + 1 < r.end && t.width != 0 {
+        let two = r.buf[r.pos] as int | r.buf[r.pos + 1] as int << 8
+        let code = t.cells[two >> r.bit & (1 << t.width) - 1] as int
+        if code != 0 {
+            let at = r.bit + (code & 15)
+            r.pos += at >> 3
+            r.bit = at & 7
+            return code >> 16
+        }
+    }
+    symbol(mut r, t)?
+}
+
+fn room_for_lengths(mut t: Inflater) {
+    if t.lengths.len == 0 {
+        (mut t.lengths).reserve(320)
+        for _ in 0..320 { (mut t.lengths).push(0) }
+    }
+}
+
+// The fixed codes (RFC 1951 §3.2.6) into t.lit and t.dist, reserved symbols
+// included in code order.
+fn fixed_tables(mut t: Inflater) -> () ! {invalid} {
+    room_for_lengths(mut t)
+    for i in 0..320 {
+        t.lengths[i] = if i < 144 || i >= 280 && i < 288 {
+            8
+        } else if i < 256 {
+            9
+        } else if i < 280 {
+            7
+        } else {
+            5
+        }
+    }
+    tree(mut t.lit, t.lengths, 0, 288, 1)?
+    tree(mut t.dist, t.lengths, 288, 320, 2)?
+    t.fixed = true
+}
+
+// A dynamic block's header (RFC 1951 §3.2.7), into t.lit and t.dist.
+fn dynamic(mut r: Input, mut t: Inflater) -> () ! InflateErrors {
     let nl = read_bits(mut r, 5)? + 257
     let nd = read_bits(mut r, 5)? + 1
     let nc = read_bits(mut r, 4)? + 4
     if nl > 286 { return invalid }
-    let order = code_order()
-    var code_lengths = zeros(19)
-    for i in 0..nc { code_lengths[order[i]] = read_bits(mut r, 3)? }
-    let code_tree = tree(code_lengths, 0) else |_| { return invalid }
-    var lengths = List[int]()
-    (mut lengths).reserve(nl + nd)
-    while lengths.len < nl + nd {
-        let s = symbol(mut r, code_tree)?
+    room_for_lengths(mut t)
+    t.fixed = false
+    for i in 0..19 { t.lengths[i] = 0 }
+    for i in 0..nc { t.lengths[t.order[i]] = read_bits(mut r, 3)? }
+    tree(mut t.codes, t.lengths, 0, 19, 0) else |_| { return invalid }
+    var have = 0
+    while have < nl + nd {
+        let s = length_code(mut r, t.codes)?
         var value = s
         var count = 1
         if s == 16 {
             // A repeat with nothing before it repeats a zero length, as GNU
             // gzip reads it.
-            value = if lengths.len == 0 then 0 else lengths[lengths.len - 1]
+            value = if have == 0 then 0 else t.lengths[have - 1]
             count = read_bits(mut r, 2)? + 3
         } else if s == 17 {
             value = 0
@@ -205,13 +349,13 @@ fn dynamic(mut r: Input) -> (Tree, Tree) ! InflateErrors {
             value = 0
             count = read_bits(mut r, 7)? + 11
         }
-        if count > nl + nd - lengths.len { return invalid }
-        for _ in 0..count { (mut lengths).push(value) }
+        if count > nl + nd - have { return invalid }
+        for i in have..have + count { t.lengths[i] = value }
+        have += count
     }
-    if lengths[256] == 0 { return invalid }
-    let lt = tree(lengths[0..nl], 1) else |_| { return invalid }
-    let dt = tree(lengths[nl..nl + nd], 2) else |_| { return invalid }
-    (lt, dt)
+    if t.lengths[256] == 0 { return invalid }
+    tree(mut t.lit, t.lengths, 0, nl, 1) else |_| { return invalid }
+    tree(mut t.dist, t.lengths, nl, nl + nd, 2) else |_| { return invalid }
 }
 
 fn length_base() -> List[int] {
@@ -295,10 +439,12 @@ fn quick(
     mut r: Input,
     mut o: Output,
     lits: List[wrapping[u32]],
+    lit_width: int,
     dists: List[wrapping[u32]],
+    dist_width: int,
 ) -> int ! InflateErrors {
-    let lit_mask = (lits.len - 1) as wrapping[u64]
-    let dist_mask = (if dists.len == 0 then 0 else dists.len - 1) as wrapping[u64]
+    let lit_mask = ((1 << lit_width) - 1) as wrapping[u64]
+    let dist_mask = ((1 << dist_width) - 1) as wrapping[u64]
     let first = o.used
     let before = o.made - first
     var used = first
@@ -346,7 +492,7 @@ fn quick(
         let length = (code >> 16) + (hold & ((1 << more) - 1) as wrapping[u64]) as int
         hold = hold >> more as wrapping[u64]
         held -= more
-        if dists.len == 0 { why = length; break }
+        if dist_width == 0 { why = length; break }
         code = dists[(hold & dist_mask) as int] as int
         if code == 0 { why = length; break }
         hold = hold >> (code & 15) as wrapping[u64]
@@ -392,13 +538,13 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
     let look = if fixed then 7 else lt.look
     loop {
         var why = ROOM_GONE
-        if r.pos + 9 <= r.end && o.used <= 65536 - ROUND && lt.root.len != 0 {
-            why = quick(mut r, mut o, lt.root, dt.root)?
+        if r.pos + 9 <= r.end && o.used <= 65536 - ROUND && lt.width != 0 {
+            why = quick(mut r, mut o, lt.cells, lt.width, dt.cells, dt.width)?
         }
         if why == BLOCK_END { return }
         var length = why
         if why <= 0 {
-            var code = if why == LONG_CODE then -1 else prefix(mut r, lt.root)
+            var code = if why == LONG_CODE then -1 else prefix(mut r, lt)
             if code < 0 {
                 if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
                 code = meaning(if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?, 1)
@@ -411,7 +557,7 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
             if code & WRONG != 0 { return invalid }
             length = (code >> 16) + read_bits(mut r, code >> 4 & 15)?
         }
-        var far = if why > 0 then -1 else prefix(mut r, dt.root)
+        var far = if why > 0 then -1 else prefix(mut r, dt)
         if far < 0 {
             if r.lookahead && !input_has_bits(mut r, dt.look)? { return truncated }
             far = meaning(if fixed then fixed_distance(mut r)? else symbol(mut r, dt)?, 2)
@@ -426,18 +572,13 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
 /// Decode one raw deflate stream from r into o, stopping after its last
 /// block; the bits after it stay in r (align, then read_byte, for a trailer).
 pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
-    var fixed_lit = Tree {
-        counts: List[int](),
-        symbols: List[int](),
-        root: List[wrapping[u32]](),
-        look: 0,
-    }
-    var fixed_dist = Tree {
-        counts: List[int](),
-        symbols: List[int](),
-        root: List[wrapping[u32]](),
-        look: 0,
-    }
+    var t = inflater()
+    inflate_next(mut t, mut r, mut o)?
+}
+
+/// inflate, in an Inflater that earlier streams may have used, however they
+/// ended.
+pub fn inflate_next(mut t: Inflater, mut r: Input, mut o: Output) -> () ! InflateErrors {
     loop {
         let last = read_bits(mut r, 1)?
         let kind = read_bits(mut r, 2)?
@@ -449,28 +590,13 @@ pub fn inflate(mut r: Input, mut o: Output) -> () ! InflateErrors {
             put_from(mut o, mut r, length)?
         } else if kind == 3 {
             return invalid
+        } else if kind == 1 {
+            // Made again only when another block's tables came in between.
+            if !t.fixed { fixed_tables(mut t) else |_| { return invalid } }
+            compressed(mut r, mut o, t.lit, t.dist, true)?
         } else {
-            // Build the fixed tables once, on first use, outside the
-            // per-block region. Include reserved symbols in code order.
-            if kind == 1 && fixed_lit.root.len == 0 {
-                var lit = zeros(288)
-                for i in 0..144 { lit[i] = 8 }
-                for i in 144..256 { lit[i] = 9 }
-                for i in 256..280 { lit[i] = 7 }
-                for i in 280..288 { lit[i] = 8 }
-                var dist = zeros(32)
-                for i in 0..32 { dist[i] = 5 }
-                fixed_lit = tree(lit, 1) else |_| { return invalid }
-                fixed_dist = tree(dist, 2) else |_| { return invalid }
-            }
-            region block_tables {
-                if kind == 1 {
-                    compressed(mut r, mut o, fixed_lit, fixed_dist, true)?
-                } else {
-                    let (lt, dt) = dynamic(mut r)?
-                    compressed(mut r, mut o, lt, dt, false)?
-                }
-            }
+            dynamic(mut r, mut t)?
+            compressed(mut r, mut o, t.lit, t.dist, false)?
         }
         if last == 1 { return }
     }
