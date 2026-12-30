@@ -328,7 +328,7 @@ fn dynamic(mut r: Input, mut t: Inflater) -> () ! InflateErrors {
     let nc = read_bits(mut r, 4)? + 4
     if nl > 286 { return invalid }
     room_for_lengths(mut t)
-    t.fixed = false
+    t.fixed = t.fixed && r.chunk == 300
     for i in 0..19 { t.lengths[i] = 0 }
     for i in 0..nc { t.lengths[t.order[i]] = read_bits(mut r, 3)? }
     tree(mut t.codes, t.lengths, 0, 19, 0) else |_| { return invalid }
