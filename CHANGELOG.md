@@ -5,23 +5,22 @@
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
 - huddle is faster everywhere it was measured, with the same compressed bytes
   at every level. Processor time as a share of 0.1.1's, on 42 fixed workloads
-  on Linux x86-64, measured before the changes to lookup tables and signals
-  below:
+  on Linux x86-64, both programs measured side by side:
 
   | Input | Compress, level 1 | Levels 6 and 9 | Decompress, test, list |
   |---|---|---|---|
-  | Text, 8 MiB | 71% | 73 to 76% | 36 to 38% |
-  | Source code, 8 MiB | 72% | 74 to 76% | 43% |
-  | Mixed, 64 MiB | 73% | 74 to 75% | 37 to 39% |
-  | Random bytes, 8 MiB | 88% | 90% | 26 to 31% |
+  | Text, 8 MiB | 71% | 73 to 76% | 34 to 36% |
+  | Source code, 8 MiB | 72% | 74 to 76% | 41% |
+  | Mixed, 64 MiB | 73% | 74 to 75% | 35 to 37% |
+  | Random bytes, 8 MiB | 88% | 90 to 91% | 26 to 31% |
   | Repeats, 16 MiB | 46% | 34 to 46% | 43 to 50% |
-  | 1,500 small files | 18% | 24 to 26% | 50 to 57% |
-  | One file of 2 KB | | 79% (level 6) | 97% |
+  | 1,500 small files | 19% | 25 to 27% | 42 to 50% |
+  | One file of 2 KB | | 79% (level 6) | 96% |
 
-- The aim for decompression was half of 0.1.1's time. When this was measured,
-  two of its 17 workloads were still above that, both with 1,500 small files:
-  decompressing them took 57% and listing them 51%. The change to lookup
-  tables below is for these.
+- The aim for decompressing, testing and listing was half of 0.1.1's time,
+  the single small file aside. All 17 of those workloads reach it. The two
+  closest to the line are decompressing 1,500 small files and decompressing
+  repeats, both a little under 50%.
 - Memory no longer grows with the number of files: compressing those 1,500
   files peaks at 3.8 MB where 0.1.1 took 1.3 GB, and decompressing them at
   3.1 MB where it took 65 MB.
