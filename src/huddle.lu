@@ -156,7 +156,7 @@ fn end_output(mut run: Run, input: flate.Input, out: str, done: bool, silent: bo
     var caught = input.caught
     let whole = done && caught == 0
     if !whole { fs.remove(out) else |_| {} }
-    if whole && silent && input.watch != 0 {
+    if whole && silent && input.watch != 0 && run.rows < 0 {
         caught = signal.poll(input.watch) else |_| { 0 }
         if caught == 0 {
             run.watch = input.watch
