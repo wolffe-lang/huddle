@@ -649,7 +649,7 @@ fn decompress_file(
     if rep.status != 1 { keep_owner_and_mode(mut w, info) }
     let why = finish_file(o, take w)
     let silent = rep.status == 0 && rep.notes.len == 0 && !o.verbose
-    end_output(mut run, input, out, rep.status != 1 && why == "", silent)
+    end_output(mut run, input, out, rep.status != 1, silent)
     show(prog, rep, o.quiet)
     if rep.status != 1 && why != "" { return finish_error(prog, out, why, mut run) }
     run.stop = rep.fatal
@@ -869,7 +869,7 @@ fn compress_file(
     fs.close(take f) else |_| {}
     if !failed { keep_owner_and_mode(mut w, info) }
     let why = finish_file(o, take w)
-    end_output(mut run, input, out, !failed && why == "", !o.verbose)
+    end_output(mut run, input, out, !failed, !o.verbose)
     if failed {
         eprint("{prog}: {path}: read or write error")
         return 1
