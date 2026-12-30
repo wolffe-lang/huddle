@@ -443,8 +443,10 @@ fn quick(
     dists: List[wrapping[u32]],
     dist_width: int,
 ) -> int ! InflateErrors {
-    let lit_mask = ((1 << lit_width) - 1) as wrapping[u64]
-    let dist_mask = ((1 << dist_width) - 1) as wrapping[u64]
+    let lit_size = if lits.len < 1 << lit_width then lits.len else 1 << lit_width
+    let dist_size = if dists.len < 1 << dist_width then dists.len else 1 << dist_width
+    let lit_mask = (lit_size - 1) as wrapping[u64]
+    let dist_mask = (dist_size - 1) as wrapping[u64]
     let first = o.used
     let before = o.made - first
     var used = first
