@@ -83,7 +83,8 @@ fn show(prog: str, rep: gz.Report, quiet: bool) {
 // What the operands so far came to: whether an input's error ended the
 // whole run (GNU gzip leaves the operands after an unexpected end of input
 // or a format violation alone), and for -l what has been listed, for the
-// header, the totals row and the totals line a failed file prints.
+// header, the totals row and the totals line a failed file prints. heeded
+// is the set of signals listened for while an output file is written.
 struct Run {
     stop: bool,
     rows: int,
@@ -91,31 +92,50 @@ struct Run {
     made: int,
     overhead: int,
     tables: flate.Inflater,
+    heeded: int,
 }
 
-// While an output file is written, an interrupt, a termination or a
-// hang-up is heard rather than ending the program at once, so the partial
-// output can be removed first, as GNU gzip removes it; the set, or 0 when
-// it cannot be listened for.
-fn listen_while_writing() -> int {
-    let set = signal.interrupt() | signal.terminate() | signal.reload()
+// The signals that take an unfinished output with them, as in GNU gzip: an
+// interrupt, a termination, a hang-up, a closed pipe, and the limits on
+// processor time and file size. One that was ignored when the program
+// started (nohup ignores a hang-up) is left ignored.
+fn heeded() -> int {
+    let ends = signal.interrupt() | signal.terminate() | signal.reload()
+    let set = ends | signal.broken_pipe() | signal.cpu_limit() | signal.file_limit()
+    let off = signal.ignored() else |_| { 0 }
+    set - (set & off)
+}
+
+// From before an output file is created until it is closed, those signals
+// are heard rather than ending the program at once, so the output can be
+// removed first; the set, or 0 when it cannot be listened for.
+fn listen_while_writing(set: int) -> int {
+    if set == 0 { return 0 }
     signal.listen(set) else |_| { return 0 }
     set
 }
 
-// After writing out: a signal heard while writing (or since) removes the
-// output and ends the program by that signal; else the signals go back to
-// what they do by default.
-fn end_if_signalled(input: flate.Input, out: str) {
-    if input.watch == 0 { return }
-    var m = input.caught
-    if m == 0 { m = signal.poll(input.watch) else |_| { 0 } }
-    if m != 0 {
-        fs.remove(out) else |_| {}
-        process.exit_signal(m) else |_| {}
-        process.exit(1)
-    }
-    signal.reset(input.watch) else |_| {}
+// The signals in watch do again what they do by default, and one heard
+// until then (caught, or still waiting) ends the program by that signal.
+// The reset comes before the last look, so none is lost between the two.
+// out, when there is one, is the output that goes with it.
+fn stop_listening(watch: int, caught: int, out: str) {
+    if watch == 0 { return }
+    signal.reset(watch) else |_| {}
+    var m = caught
+    if m == 0 { m = signal.poll(watch) else |_| { 0 } }
+    if m == 0 { return }
+    if out != "" { fs.remove(out) else |_| {} }
+    process.exit_signal(m) else |_| {}
+    process.exit(1)
+}
+
+// The end of an output file, once closed: one that is not whole is removed
+// while the signals are still heard, so a second signal cannot leave it.
+fn end_output(input: flate.Input, out: str, done: bool) {
+    let whole = done && input.caught == 0
+    if !whole { fs.remove(out) else |_| {} }
+    stop_listening(input.watch, input.caught, if whole then out else "")
 }
 
 // -f copies what is not a member through, to standard output or a test.
@@ -515,13 +535,15 @@ fn decompress_file(
         fs.close(take f) else |_| {}
         return there
     }
+    let watch = listen_while_writing(run.heeded)
     var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
         let failed = create_error(prog, out)
         fs.close(take f) else |_| {}
+        stop_listening(watch, 0, "")
         return failed
     }
     flate.input_restart(mut input, f)
-    input.watch = listen_while_writing()
+    input.watch = watch
     let marker = if o.verbose then "{shown(path)}:\t" else ""
     let rep = gz.decode_next(
         mut page,
@@ -537,13 +559,10 @@ fn decompress_file(
     fs.close(take f) else |_| {}
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
-    end_if_signalled(input, out)
+    end_output(input, out, rep.status != 1)
     show(prog, rep, o.quiet)
     run.stop = rep.fatal
-    if rep.status == 1 {
-        fs.remove(out) else |_| {}
-        return 1
-    }
+    if rep.status == 1 { return 1 }
     if o.verbose {
         let ratio = gz.ratio(rep.made, gz.compressed_bytes(rep))
         let done = if o.keep then "created" else "replaced with"
@@ -743,13 +762,15 @@ fn compress_file(
         return there
     }
     read_one = true
+    let watch = listen_while_writing(run.heeded)
     var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
         let failed = create_error(prog, out)
         fs.close(take f) else |_| {}
+        stop_listening(watch, 0, "")
         return failed
     }
     flate.input_restart(mut input, f)
-    input.watch = listen_while_writing()
+    input.watch = watch
     var packed = flate.bits_file(w)
     var failed = false
     let made = gz.encode_next(mut d, mut input, mut packed, origin, o.level) else |_| {
@@ -759,10 +780,9 @@ fn compress_file(
     fs.close(take f) else |_| {}
     if !sync_file(o, mut w) { failed = true }
     fs.close(take w) else |_| { failed = true }
-    end_if_signalled(input, out)
+    end_output(input, out, !failed)
     if failed {
         eprint("{prog}: {path}: read or write error")
-        fs.remove(out) else |_| {}
         return 1
     }
     keep_owner(out, info)
@@ -960,6 +980,7 @@ fn main() {
         made: 0,
         overhead: 0,
         tables: flate.inflater(),
+        heeded: if o.stdout || o.test || o.list then 0 else heeded(),
     }
     // What every operand uses is made once; what one operand makes goes when
     // it is done, so memory does not grow with their number.
