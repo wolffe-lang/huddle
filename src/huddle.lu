@@ -303,7 +303,7 @@ fn sync_stdout(o: cli.Options) {
 fn finish_file(o: cli.Options, take w: fs.File) -> str {
     var why = ""
     if o.synchronous { fs.sync(mut w) else |_| { why = host_error() } }
-    fs.close(take w) else |_| { if why == "" { why = host_error() } }
+    fs.close(take w) else |_| {}
     why
 }
 
