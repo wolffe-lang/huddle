@@ -121,9 +121,9 @@ fn listen_while_writing(set: int) -> int {
 // out, when there is one, is the output that goes with it.
 fn stop_listening(watch: int, caught: int, out: str) {
     if watch == 0 { return }
-    signal.reset(watch) else |_| {}
     var m = caught
     if m == 0 { m = signal.poll(watch) else |_| { 0 } }
+    signal.reset(watch) else |_| {}
     if m == 0 { return }
     if out != "" { fs.remove(out) else |_| {} }
     process.exit_signal(m) else |_| {}
