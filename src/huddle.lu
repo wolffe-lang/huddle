@@ -478,7 +478,7 @@ fn decompress_file(
     mut run: Run,
 ) -> int {
     var path = given
-    if !present(path) && plain_name(path, o) == "" { path = find_compressed(given, o) }
+    if plain_name(path, o) == "" && !present(path) { path = find_compressed(given, o) }
     let to_file = !o.stdout && !o.test && !o.list
     var f = open_input(path, !to_file || o.force) else |_| {
         return open_error(prog, path, mut run)
