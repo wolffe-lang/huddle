@@ -243,7 +243,8 @@ must hold a loop that loads eight or sixteen bytes and stores the same
 register, with no call and no single-byte store inside it. The reader
 of coded blocks must load its next eight bytes in one move, and their
 writer must store them so. The lookup tables must be doubled four cells
-at a time.
+at a time, and the reader's main loop must not ask whether a masked key is
+negative.
 
 `tools/file-memory` compares the peak for 500 small files with the peak
 for one file that fills every buffer, compressing, decompressing, testing,
