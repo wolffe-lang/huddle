@@ -779,7 +779,7 @@ fn write_stored(mut w: BitOutput, win: Window, start: int, n: int, final_bit: in
         pad_byte(mut w)?
         put_bits(mut w, size, 16)?
         put_bits(mut w, 65535 - size, 16)?
-        emit_ring(mut w, win.ring, at, size)?
+        for i in 0..size { emit(mut w, win.ring[at + i & RING_MASK] as int)? }
         at += size
         left -= size
         if left == 0 { return }
