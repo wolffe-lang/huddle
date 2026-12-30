@@ -81,6 +81,7 @@ NAMES = ('gzip', 'gunzip', 'zcat')
 # huddle on the other.
 OTHER_NAMES = ('mygz', 'gzip.exe', 'x.exe.exe', '.exe')
 T0 = 1700000000
+LEAST_FREE = 2 << 30
 
 
 class Case:
@@ -2038,11 +2039,22 @@ def programs(label, binary):
     return names
 
 
+def clear(path):
+    """Remove a run's files, whatever modes the program gave them."""
+    if path.exists():
+        subprocess.run(['chmod', '-R', 'u+rwx', str(path)], check=False)
+        shutil.rmtree(path)
+
+
 def run(case, side, bindir):
     base = WORK / 'runs' / case.name / side
-    if base.exists():
-        subprocess.run(['chmod', '-R', 'u+rwx', str(base)], check=False)
-        shutil.rmtree(base)
+    clear(base)
+    # Some cases make files of 256 MiB: stop before the disk is full.
+    WORK.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(WORK).free
+    if free < LEAST_FREE:
+        raise SystemExit('FAIL oracle: %d MiB free on the disk before %s, %d needed' %
+                         (free >> 20, case.name, LEAST_FREE >> 20))
     work = base / 'work'
     home = base / 'home'
     work.mkdir(parents=True)
@@ -2478,6 +2490,7 @@ def compare(cases, left, right, label):
             # A self-test row of the harness's own: it must see a difference.
             if bad:
                 print('PASS %s (saw %s differ)' % (case.name, ', '.join(bad)), flush=True)
+                clear(WORK / 'runs' / case.name)
             else:
                 failed += 1
                 print('FAIL %s: expected a difference, saw none' % case.name, flush=True)
@@ -2495,6 +2508,8 @@ def compare(cases, left, right, label):
                     print('  %-6s %s: %s' % (label, field, show(got[field])))
         else:
             print('PASS %s' % case.name, flush=True)
+            # Only what a failed case left is worth a look.
+            clear(WORK / 'runs' / case.name)
     for level in sorted(totals):
         g, h = totals[level]
         print('SIZE level=%d gnu=%d %s=%d ratio=%.4f' % (level, g, label, h, h / g if g else 0.0))
