@@ -544,7 +544,7 @@ fn compressed(mut r: Input, mut o: Output, lt: Tree, dt: Tree, fixed: bool) -> (
         if why == BLOCK_END { return }
         var length = why
         if why <= 0 {
-            var code = if why == LONG_CODE then -1 else prefix(mut r, lt)
+            var code = prefix(mut r, lt)
             if code < 0 {
                 if r.lookahead && !input_has_bits(mut r, look)? { return truncated }
                 code = meaning(if fixed then fixed_symbol(mut r)? else symbol(mut r, lt)?, 1)
