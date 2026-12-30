@@ -101,7 +101,7 @@ struct Run {
 // started (nohup ignores a hang-up) is left ignored.
 fn heeded() -> int {
     let ends = signal.interrupt() | signal.terminate() | signal.reload()
-    let set = ends | signal.broken_pipe() | signal.cpu_limit() | signal.file_limit()
+    let set = ends
     let off = signal.ignored() else |_| { 0 }
     set - (set & off)
 }
