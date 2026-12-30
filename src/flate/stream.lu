@@ -355,7 +355,6 @@ fn match_span(mut buf: List[byte], start: int, distance: int, n: int) {
                 buf[d + 5] = (v >> 40) as int as byte
                 buf[d + 6] = (v >> 48) as int as byte
                 buf[d + 7] = (v >> 56) as int as byte
-                v = v << turn | v >> rest & low
                 i += 8
             }
         }
