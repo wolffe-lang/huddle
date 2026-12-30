@@ -5,7 +5,8 @@
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
 - huddle is faster everywhere it was measured, with the same compressed bytes
   at every level. Processor time as a share of 0.1.1's, on 42 fixed workloads
-  on Linux x86-64, measured before the last change below:
+  on Linux x86-64, measured before the changes to lookup tables and signals
+  below:
 
   | Input | Compress, level 1 | Levels 6 and 9 | Decompress, test, list |
   |---|---|---|---|
@@ -19,8 +20,8 @@
 
 - The aim for decompression was half of 0.1.1's time. When this was measured,
   two of its 17 workloads were still above that, both with 1,500 small files:
-  decompressing them took 57% and listing them 51%. The last change below is
-  for these.
+  decompressing them took 57% and listing them 51%. The change to lookup
+  tables below is for these.
 - Memory no longer grows with the number of files: compressing those 1,500
   files peaks at 3.8 MB where 0.1.1 took 1.3 GB, and decompressing them at
   3.1 MB where it took 65 MB.
@@ -45,6 +46,8 @@
   processor time now remove an unfinished output, as GNU gzip does.
 - A signal that comes just as an output is created no longer leaves an empty
   file.
+- A run over many files prepares for signals once and no longer for each file.
+  A signal between two files ends the run and leaves the finished file alone.
 
 ## 0.1.1 — 2026-12-18
 
