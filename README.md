@@ -144,10 +144,10 @@ On macOS:
     tar -xzf huddle-0.1.2-aarch64-apple-darwin.tar.gz
 
 The extracted directory contains one executable, `huddle`, plus `LICENSE`,
-`LICENSE-TRAINING-DATA`, `README.md`, `CHANGELOG.md`, `wolf-toolchain.toml`
-and `BUILD.json`. The build record identifies the source commit, compiler
-and target. No compiler or source checkout is needed to run it. From that
-directory:
+`LICENSE-TRAINING-DATA`, `THIRD-PARTY-NOTICES`, `README.md`, `CHANGELOG.md`,
+`wolf-toolchain.toml` and `BUILD.json`. The build record identifies the
+source commit, compiler and target. No compiler or source checkout is needed
+to run it. From that directory:
 
     ./huddle --version
     ./huddle -k file             # compress, keeping file
