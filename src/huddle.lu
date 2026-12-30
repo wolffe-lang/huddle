@@ -311,7 +311,7 @@ fn finish_file(o: cli.Options, take w: fs.File) -> str {
 // refused this file would refuse the next. The input is kept.
 fn finish_error(prog: str, out: str, why: str, mut run: Run) -> int {
     eprint("\n{prog}: {shown(out)}: {why}")
-    run.stop = true
+    run.stop = false
     1
 }
 
