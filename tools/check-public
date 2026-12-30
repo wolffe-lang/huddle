@@ -25,7 +25,7 @@ def tracked():
                              check=True).stdout
         return [ROOT / name.decode() for name in out.split(b'\0') if name]
     except (OSError, subprocess.CalledProcessError):
-        skip = {'.git', '.wolf-bin', '.oracle', 'target'}
+        skip = {'.git', '.wolf-bin', '.oracle', '.oracle-local', 'target'}
         return [p for p in sorted(ROOT.rglob('*')) if p.is_file() and not (set(p.relative_to(ROOT).parts) & skip)]
 
 
