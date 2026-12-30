@@ -297,11 +297,22 @@ fn sync_stdout(o: cli.Options) {
     fs.sync(mut out) else |_| {}
 }
 
-fn sync_file(o: cli.Options, mut f: fs.File) -> bool {
-    if !o.synchronous { return true }
-    var ok = true
-    fs.sync(mut f) else |_| { ok = false }
-    ok
+// Flushes an output, when --synchronous asks for it, and closes it. Gives
+// the host's words for the first of the two it refused, or "": a file whose
+// flush or close failed may not hold what was written, so it is not whole.
+fn finish_file(o: cli.Options, take w: fs.File) -> str {
+    var why = ""
+    if o.synchronous { fs.sync(mut w) else |_| { why = host_error() } }
+    fs.close(take w) else |_| { if why == "" { why = host_error() } }
+    why
+}
+
+// The output's own failure ends the run, as in GNU gzip: the disk that
+// refused this file would refuse the next. The input is kept.
+fn finish_error(prog: str, out: str, why: str, mut run: Run) -> int {
+    eprint("\n{prog}: {shown(out)}: {why}")
+    run.stop = true
+    1
 }
 
 // Whether anything is at path, a dangling link included.
@@ -636,11 +647,11 @@ fn decompress_file(
     )
     fs.close(take f) else |_| {}
     if rep.status != 1 { keep_owner_and_mode(mut w, info) }
-    let _ = sync_file(o, mut w)
-    fs.close(take w) else |_| {}
+    let why = finish_file(o, take w)
     let silent = rep.status == 0 && rep.notes.len == 0 && !o.verbose
-    end_output(mut run, input, out, rep.status != 1, silent)
+    end_output(mut run, input, out, rep.status != 1 && why == "", silent)
     show(prog, rep, o.quiet)
+    if rep.status != 1 && why != "" { return finish_error(prog, out, why, mut run) }
     run.stop = rep.fatal
     if rep.status == 1 { return 1 }
     if o.verbose {
@@ -857,12 +868,15 @@ fn compress_file(
     }
     fs.close(take f) else |_| {}
     if !failed { keep_owner_and_mode(mut w, info) }
-    if !sync_file(o, mut w) { failed = true }
-    fs.close(take w) else |_| { failed = true }
-    end_output(mut run, input, out, !failed, !o.verbose)
+    let why = finish_file(o, take w)
+    end_output(mut run, input, out, !failed && why == "", !o.verbose)
     if failed {
         eprint("{prog}: {path}: read or write error")
         return 1
+    }
+    if why != "" {
+        if o.verbose { io.write_err("{shown(path)}:\t") }
+        return finish_error(prog, out, why, mut run)
     }
     fs.set_times(
         out,
