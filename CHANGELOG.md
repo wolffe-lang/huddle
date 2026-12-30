@@ -48,6 +48,9 @@
   file.
 - A run over many files prepares for signals once and no longer for each file.
   A signal between two files ends the run and leaves the finished file alone.
+- Each file is looked up once, where it was twice or three times. An output's
+  owner and mode are set through the open file, so another file that takes its
+  name cannot get them.
 
 ## 0.1.1 — 2026-12-18
 
