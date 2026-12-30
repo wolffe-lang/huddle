@@ -214,6 +214,7 @@ fn prefixes(mut t: Tree, alphabet: int) {
         for _ in 0..t.counts[n] {
             t.cells[key] = (meaning(t.symbols[offset], alphabet) | n) as wrapping[u32]
             offset += 1
+            if t.used == 1 { t.cells[1] = t.cells[0] }
             var bit = size
             while key & bit != 0 {
                 key -= bit
