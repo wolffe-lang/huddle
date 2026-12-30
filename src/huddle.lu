@@ -635,7 +635,11 @@ fn decompress_file(
         marker,
     )
     fs.close(take f) else |_| {}
-    if rep.status != 1 { keep_owner_and_mode(mut w, info) }
+    if rep.status != 1 {
+        fs.set_owner(out, info.uid, info.gid) else |_| {}
+        fs.set_mode(out, info.mode & 511) else |_| {}
+        if info.mode < 0 { keep_owner_and_mode(mut w, info) }
+    }
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
     let silent = rep.status == 0 && rep.notes.len == 0 && !o.verbose
@@ -856,7 +860,11 @@ fn compress_file(
         flate.Deflated { crc: 0, size: 0 }
     }
     fs.close(take f) else |_| {}
-    if !failed { keep_owner_and_mode(mut w, info) }
+    if !failed {
+        fs.set_owner(out, info.uid, info.gid) else |_| {}
+        fs.set_mode(out, info.mode & 511) else |_| {}
+        if info.mode < 0 { keep_owner_and_mode(mut w, info) }
+    }
     if !sync_file(o, mut w) { failed = true }
     fs.close(take w) else |_| { failed = true }
     end_output(mut run, input, out, !failed, !o.verbose)
