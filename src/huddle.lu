@@ -397,6 +397,39 @@ fn existing(prog: str, o: cli.Options, out: str, mut run: Run) -> int {
     GO_ON
 }
 
+// An output file: GO_ON with the open file and the signals listened for, or
+// the status of what stood in its way. tried is whether nothing did, up to
+// the file itself.
+struct Made {
+    status: int,
+    tried: bool,
+    file: fs.File,
+    watch: int,
+}
+
+// The output at out, new. It is made first and what is there looked at only
+// when that is refused: a file made so is always new and never one that was
+// there, so the look beforehand told nothing more.
+fn make_output(prog: str, o: cli.Options, out: str, mode: int, mut run: Run) -> Made {
+    let none = fs.File { fd: -1 }
+    var made = true
+    var watch = listen_while_writing(mut run)
+    var w = fs.create_new_with_mode(out, mode) else |_| {
+        made = false
+        copy none
+    }
+    if made { return Made { status: GO_ON, tried: true, file: w, watch: watch } }
+    run.watch = watch
+    let there = existing(prog, o, out, mut run)
+    if there != GO_ON { return Made { status: there, tried: false, file: copy none, watch: 0 } }
+    watch = listen_while_writing(mut run)
+    w = fs.create_new_with_mode(out, mode) else |_| {
+        let failed = create_error(prog, out, watch)
+        return Made { status: failed, tried: true, file: copy none, watch: 0 }
+    }
+    Made { status: GO_ON, tried: true, file: w, watch: watch }
+}
+
 // The path of a directory's entry, or "" for one that is refused by name.
 fn entry(prog: str, dir: str, name: List[byte], mut run: Run) -> str {
     let b = dir.bytes()
@@ -581,19 +614,14 @@ fn decompress_file(
         }
         if st.found && want_time && st.mtime != 0 { restore = st.mtime }
     }
-    let there = existing(prog, o, out, mut run)
-    if there != GO_ON {
+    let output = make_output(prog, o, out, info.mode & 511, mut run)
+    if output.status != GO_ON {
         fs.close(take f) else |_| {}
-        return there
+        return output.status
     }
-    let watch = listen_while_writing(mut run)
-    var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
-        let failed = create_error(prog, out, watch)
-        fs.close(take f) else |_| {}
-        return failed
-    }
+    var w = output.file
     flate.input_restart(mut input, f)
-    input.watch = watch
+    input.watch = output.watch
     let marker = if o.verbose then "{shown(path)}:\t" else ""
     let rep = gz.decode_next(
         mut page,
@@ -812,20 +840,15 @@ fn compress_file(
     }
     let suffix = str_from_utf8(o.suffix) else ".gz"
     let out = "{path}{suffix}"
-    let there = existing(prog, o, out, mut run)
-    if there != GO_ON {
+    let output = make_output(prog, o, out, info.mode & 511, mut run)
+    if output.tried { read_one = true }
+    if output.status != GO_ON {
         fs.close(take f) else |_| {}
-        return there
+        return output.status
     }
-    read_one = true
-    let watch = listen_while_writing(mut run)
-    var w = fs.create_new_with_mode(out, info.mode & 511) else |_| {
-        let failed = create_error(prog, out, watch)
-        fs.close(take f) else |_| {}
-        return failed
-    }
+    var w = output.file
     flate.input_restart(mut input, f)
-    input.watch = watch
+    input.watch = output.watch
     var packed = flate.bits_file(w)
     var failed = false
     let made = gz.encode_next(mut d, mut input, mut packed, origin, o.level) else |_| {
