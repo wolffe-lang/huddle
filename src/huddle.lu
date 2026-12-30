@@ -719,9 +719,9 @@ fn compress_file(
     let origin = gz.Origin { named: cli.keeps_name(o, true), name: base_name(path), mtime: mtime }
     if o.stdout {
         read_one = true
-        flate.input_restart(mut input, f)
+        var own = flate.input_file(f, 65536)
         var out = flate.bits_file(fs.stdout())
-        let made = gz.encode_next(mut d, mut input, mut out, origin, o.level) else |_| {
+        let made = gz.encode_next(mut d, mut own, mut out, origin, o.level) else |_| {
             fs.close(take f) else |_| {}
             eprint("{prog}: {path}: read or write error")
             return 1
