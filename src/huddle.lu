@@ -1072,7 +1072,6 @@ fn main() {
             if run.stop { break }
         }
     }
-    let_signals_be(mut run)
     // -l's totals: for more than one operand, when something was listed.
     if o.list && !run.stop && !o.quiet && o.files.len > 1 && run.rows > 0 && run.made > 0 {
         list_totals(o, run)
