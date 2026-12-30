@@ -419,6 +419,10 @@ fn make_output(prog: str, o: cli.Options, out: str, mode: int, mut run: Run) -> 
         copy none
     }
     if made { return Made { status: GO_ON, tried: true, file: w, watch: watch } }
+    if o.quiet {
+        let failed = create_error(prog, out, watch)
+        return Made { status: failed, tried: true, file: copy none, watch: 0 }
+    }
     run.watch = watch
     let there = existing(prog, o, out, mut run)
     if there != GO_ON { return Made { status: there, tried: false, file: copy none, watch: 0 } }
