@@ -33,10 +33,13 @@
   processor time now remove an unfinished output, as GNU gzip does.
 - A signal that comes just as an output is created no longer leaves an empty
   file.
-- With `--synchronous`, decompressing no longer deletes the input when the
-  disk refuses the output: the output is removed, the input is kept, and the
-  run ends with status 1, as in GNU gzip. Compressing kept the input already;
-  it now ends the run too, and gives the system's reason.
+- The input is no longer deleted when the last step of writing the output
+  fails: closing it, or, with `--synchronous`, putting it on the disk. Some
+  network and quota file systems report a full disk only then. The output is
+  removed, the input is kept, and the run ends with status 1 and the system's
+  reason, as in GNU gzip.
+- huddle is built with wolf 0.2.49, whose standard library reports a failed
+  close.
 - An output's owner and mode are set through the open file, so another file
   that takes its name cannot get them.
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every
