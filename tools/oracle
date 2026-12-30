@@ -117,7 +117,9 @@ class Case:
              the program's controlling terminal (its standard input, output
              and error), or a signal's name ('TERM') sends that one signal
              to the program's own recorded pid; a program ended by a signal
-             has the status 'signal N';
+             has the status 'signal N'. path '-NAME' waits until NAME is gone
+             and the program has then said nothing new for a moment, with its
+             standard input left open;
     ignored  the names of signals ignored when the program starts, as nohup
              ignores a hang-up;
     most     the largest file the program may write, in bytes (ulimit -f);
@@ -1918,6 +1920,14 @@ def small_member(name):
     return step
 
 
+def loose(name, data):
+    """A file of these bytes."""
+    def step(work):
+        (work / name).write_bytes(data)
+        os.utime(work / name, (T0, T0))
+    return step
+
+
 def signal_rows():
     """sig-*: an interrupt (0x03 into the controlling terminal), a
     termination or a hang-up (one signal to the program's own pid) while a
@@ -1961,6 +1971,12 @@ def signal_rows():
     # The first file's output is whole and stays, the second's goes.
     out.append(Case('sig-term-second', ['gzip', '-d', 'a.gz', 'big.gz'], both(small_member('a.gz'), member),
                     interrupt=('TERM', 'big', 1 << 20)))
+    # After a file is finished: at the question whether to overwrite, and
+    # while standard input is read. Both must end at once.
+    asked = both(small_member('a.gz'), small_member('b.gz'), loose('b', b'already here\n'))
+    out.append(Case('sig-ask-second', ['gzip', '-d', 'a.gz', 'b.gz'], asked, interrupt=('pty', '-a.gz', 300), timeout=20))
+    out.append(Case('sig-stdin-second', ['gzip', '-d', 'a.gz', '-'], small_member('a.gz'),
+                    interrupt=('TERM', '-a.gz', 300), timeout=20))
     return out
 
 
@@ -2119,6 +2135,15 @@ def ended(code):
     return os.WEXITSTATUS(code)
 
 
+def settled(path, size, deadline, running):
+    """Wait until path is gone, and then size milliseconds more, in which a
+    program that waits for an answer comes to wait."""
+    while path.exists() and time.monotonic() < deadline and running():
+        time.sleep(0.005)
+    time.sleep(size / 1000)
+    return not path.exists() and running()
+
+
 def reached(path, size, deadline, running):
     """Wait until the file at path holds size bytes, while running() says
     the program is still there; whether it did before the deadline."""
@@ -2151,6 +2176,8 @@ def interrupted(case, work, env):
     to the program's own pid, which this function recorded when it started
     it. A program that finished first has the status 'finished first'."""
     how, path, size = case.interrupt
+    ready_when = settled if path.startswith('-') else reached
+    path = path.removeprefix('-')
     deadline = time.monotonic() + case.timeout
     if how == 'pty':
         pid, master = pty.fork()
@@ -2169,7 +2196,7 @@ def interrupted(case, work, env):
                 if waited:
                     state['code'] = code
             return state['code'] is None
-        sent = reached(work / path, size, deadline, running) and running()
+        sent = ready_when(work / path, size, deadline, running) and running()
         if sent:
             os.write(master, b'\x03')
         got = bytearray()
@@ -2194,11 +2221,12 @@ def interrupted(case, work, env):
             return 'timeout', bytes(got), b''
         os.close(master)
         return (ended(state['code']) if sent else 'finished first'), bytes(got), b''
-    child = subprocess.Popen(case.argv, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, preexec_fn=beginning(case))
+    child = subprocess.Popen(case.argv, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.PIPE if ready_when is settled else subprocess.DEVNULL,
+                             preexec_fn=beginning(case))
     recorded = child.pid
     sent = False
-    if reached(work / path, size, deadline, lambda: child.poll() is None) and child.poll() is None:
+    if ready_when(work / path, size, deadline, lambda: child.poll() is None) and child.poll() is None:
         os.kill(recorded, getattr(signal, 'SIG' + how))
         sent = True
     try:
