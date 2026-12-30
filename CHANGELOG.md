@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The input is no longer deleted when the last step of writing the output
+  fails: closing it, or, with `--synchronous`, putting it on the disk. Some
+  network and quota file systems report a full disk only then. The output is
+  removed, the input is kept, and the run ends with status 1 and the system's
+  reason, as in GNU gzip. Every earlier release could lose a file this way.
+- A hang-up, interrupt or termination that was ignored when huddle started, as
+  `nohup` ignores a hang-up, stays ignored. Before, it ended the run and the
+  output was removed.
+- A closed pipe, the limit on file size (`ulimit -f`) and the limit on
+  processor time now remove an unfinished output, as GNU gzip does.
+- A signal that comes just as an output is created no longer leaves an empty
+  file.
+- An output's owner and mode are set through the open file, so another file
+  that takes its name cannot get them.
 - huddle is faster everywhere it was measured, with the same compressed bytes
   at every level. Processor time as a share of 0.1.1's, on 42 fixed workloads
   on Linux x86-64, both programs measured side by side:
@@ -16,32 +30,10 @@
   | 1,500 small files | 19% | 25 to 27% | 42 to 50% |
   | One file of 2 KB | | 79% (level 6) | 96% |
 
-- The aim for decompressing, testing and listing was half of 0.1.1's time,
-  the single small file aside. All 17 of those workloads reach it. The two
-  closest to the line are decompressing 1,500 small files and decompressing
-  repeats, both a little under 50%.
 - Memory no longer grows with the number of files: compressing those 1,500
   files peaks at 3.8 MB where 0.1.1 took 1.3 GB, and decompressing them at
   3.1 MB where it took 65 MB.
-- The speed comes from moving and comparing bytes eight at a time, from
-  reading and writing the coded bits in whole words, and from making buffers,
-  tables and signal handling once a run.
-- A hang-up, interrupt or termination that was ignored when huddle started, as
-  `nohup` ignores a hang-up, stays ignored. Before, it ended the run and the
-  output was removed.
-- A closed pipe, the limit on file size (`ulimit -f`) and the limit on
-  processor time now remove an unfinished output, as GNU gzip does.
-- A signal that comes just as an output is created no longer leaves an empty
-  file.
-- The input is no longer deleted when the last step of writing the output
-  fails: closing it, or, with `--synchronous`, putting it on the disk. Some
-  network and quota file systems report a full disk only then. The output is
-  removed, the input is kept, and the run ends with status 1 and the system's
-  reason, as in GNU gzip.
-- huddle is built with wolf 0.2.49, whose standard library reports a failed
-  close.
-- An output's owner and mode are set through the open file, so another file
-  that takes its name cannot get them.
+- huddle is built with wolf 0.2.49, whose runtime reports a failed close.
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every
   program built with wolf contains.
 
