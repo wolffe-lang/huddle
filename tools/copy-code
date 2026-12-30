@@ -29,6 +29,10 @@ length a table has, must move four cells of four bytes in one load and one
 store, with no single cell stored beside them. tools/prefix-work counts such a
 move as one store.
 
+copy-code-key is the main loop of the same reader: the key it looks a code up
+with is made by a mask, so it is never negative, and no branch in that loop
+may ask whether it is.
+
     tools/copy-code [--bin PATH]
 """
 import argparse
@@ -159,6 +163,31 @@ def cell_loops(body):
     return good
 
 
+def key_signs(body):
+    """The longest loop of body: how many instructions it has, and its branches on the sign of a value just masked."""
+    index = {address: n for n, (address, _) in enumerate(body)}
+    longest = (0, 0)
+    for n, (_, text) in enumerate(body):
+        jump = re.match(r'j[a-z]+ (?:0x)?([0-9a-f]+)\b', text)
+        start = index.get(int(jump[1], 16), n + 1) if jump else n + 1
+        if start <= n and n - start > longest[1] - longest[0]:
+            longest = (start, n)
+    lines = body[longest[0]:longest[1] + 1]
+    signs = []
+    for n, (address, text) in enumerate(lines):
+        if not re.match(r'jn?s ', text):
+            continue
+        for _, earlier in reversed(lines[:n]):
+            if re.match(r'(?:mov|lea|j)', earlier):
+                if earlier.startswith('j'):
+                    break
+                continue
+            if re.match(r'and[lq]? ', earlier):
+                signs.append('%s; %s at %x' % (earlier, text, address))
+            break
+    return len(lines), signs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--bin', type=Path, default=ROOT / 'target/release/huddle')
@@ -188,6 +217,12 @@ def main():
     good = [name + ': ' + loop for name in ('double', 'prefixes', 'tree') for body in found.get(name, []) for loop in cell_loops(body)]
     print('PASS copy-code-table ' + ' and '.join(good) if len(good) >= 2 else 'FAIL copy-code-table %d of 2 loops move four cells at once' % len(good))
     failed += len(good) < 2
+    # Its parts for errors, set apart by the compiler, have no loop as long.
+    size, signs = max([key_signs(body) for body in found.get('quick', [])], default=(0, []))
+    good = size >= 100 and not signs
+    print('PASS copy-code-key quick: loop of %d, no sign of a key asked' % size if good else
+          'FAIL copy-code-key loop of %d, %d branches on the sign of a key: %s' % (size, len(signs), ' and '.join(signs)))
+    failed += not good
     return int(failed != 0)
 
 
