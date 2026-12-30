@@ -38,6 +38,13 @@
 - Decompression makes a block's lookup tables by doubling them, reads its code
   lengths by lookup, and keeps the tables' memory for the whole run. This
   matters most for small files.
+- A hang-up, interrupt or termination that was ignored when huddle started, as
+  `nohup` ignores a hang-up, stays ignored. Before, it ended the run and the
+  output was removed.
+- A closed pipe, the limit on file size (`ulimit -f`) and the limit on
+  processor time now remove an unfinished output, as GNU gzip does.
+- A signal that comes just as an output is created no longer leaves an empty
+  file.
 
 ## 0.1.1 — 2026-12-18
 
