@@ -607,6 +607,7 @@ fn decompress_file(
         marker,
     )
     fs.close(take f) else |_| {}
+    if rep.status != 1 { keep_owner_and_mode(mut w, info) }
     let _ = sync_file(o, mut w)
     fs.close(take w) else |_| {}
     let silent = rep.status == 0 && rep.notes.len == 0 && !o.verbose
@@ -619,9 +620,6 @@ fn decompress_file(
         let done = if o.keep then "created" else "replaced with"
         io.write_err("{ratio} -- {done} {shown(out)}\n")
     }
-    keep_owner(out, info)
-    // The permission bits only: the sticky bit does not follow (GNU gzip).
-    fs.set_mode(out, info.mode & 511) else |_| {}
     var stamp = fs.time(info.mtime_s, info.mtime_ns)
     if restore >= 0 { stamp = fs.time(restore, 0) }
     fs.set_times(out, fs.time(info.atime_s, info.atime_ns), stamp) else |_| {}
@@ -649,8 +647,11 @@ fn find_compressed(given: str, o: cli.Options) -> str {
 // The output keeps the input's owner and group. Only root may give a file
 // away; anyone else's attempt that the host refuses changes nothing, as for
 // GNU gzip. Done before the mode, since a change of owner clears set-ID bits.
-fn keep_owner(out: str, info: fs.Info) {
-    fs.set_owner(out, info.uid, info.gid) else |_| {}
+// The permission bits only: the sticky bit does not follow (GNU gzip).
+// Both go to the open file, so whatever takes its name later keeps its own.
+fn keep_owner_and_mode(mut w: fs.File, info: fs.Info) {
+    fs.set_file_owner(mut w, info.uid, info.gid) else |_| {}
+    fs.set_file_mode(mut w, info.mode & 511) else |_| {}
 }
 
 // The directory part of path, its last slash included ("" for none).
@@ -832,6 +833,7 @@ fn compress_file(
         flate.Deflated { crc: 0, size: 0 }
     }
     fs.close(take f) else |_| {}
+    if !failed { keep_owner_and_mode(mut w, info) }
     if !sync_file(o, mut w) { failed = true }
     fs.close(take w) else |_| { failed = true }
     end_output(mut run, input, out, !failed, !o.verbose)
@@ -839,9 +841,6 @@ fn compress_file(
         eprint("{prog}: {path}: read or write error")
         return 1
     }
-    keep_owner(out, info)
-    // The permission bits only: the sticky bit does not follow (GNU gzip).
-    fs.set_mode(out, info.mode & 511) else |_| {}
     fs.set_times(
         out,
         fs.time(info.atime_s, info.atime_ns),
