@@ -458,7 +458,7 @@ fn quick(
         let next = low(r.buf[at]) |
             low(r.buf[at + 1]) << 8 |
             low(r.buf[at + 2]) << 16 |
-            low(r.buf[at + 3]) << 24 |
+            low(r.buf[at + 3 - (held >> 6)]) << 24 |
             low(r.buf[at + 4]) << 32 |
             low(r.buf[at + 5]) << 40 |
             low(r.buf[at + 6]) << 48 |
