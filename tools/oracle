@@ -53,6 +53,7 @@ it makes.
     tools/oracle [--bin PATH] [--only NAME] [--prefix TEXT] [--list] [--self-test] [--root] [--work DIR]
 """
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -60,6 +61,7 @@ import pathlib
 import pty
 import random
 import re
+import resource
 import select
 import shutil
 import signal
@@ -115,18 +117,23 @@ class Case:
              and error), or a signal's name ('TERM') sends that one signal
              to the program's own recorded pid; a program ended by a signal
              has the status 'signal N';
+    ignored  the names of signals ignored when the program starts, as nohup
+             ignores a hang-up;
+    most     the largest file the program may write, in bytes (ulimit -f);
     close_after N: N bytes of standard output are read, then the pipe is
              closed (a reader that goes away), and the program runs on.
     """
 
     def __init__(self, name, argv, setup=None, stdin=b'', timeout=60, compressed=False, level=None, env=None,
                  links=(), own_text=False, tty=None, typed=b'', answer=None, atime=(), owners=False, expect=None,
-                 differ=False, blocked=None, interrupt=None, close_after=None):
+                 differ=False, blocked=None, interrupt=None, close_after=None,
+                 ignored=(), most=None):
         self.name, self.argv, self.setup, self.stdin, self.timeout = name, argv, setup, stdin, timeout
         self.compressed, self.level = compressed, level
         self.env, self.links, self.own_text, self.tty, self.typed, self.answer = env or {}, links, own_text, tty, typed, answer
         self.atime, self.owners, self.expect, self.differ, self.blocked = atime, owners, expect, differ, blocked
         self.interrupt, self.close_after = interrupt, close_after
+        self.ignored, self.most = ignored, most
 
 
 def gnu_member(data, level, named=None):
@@ -1891,6 +1898,25 @@ def divergence_cases():
     return out
 
 
+ENDERS = ('HUP', 'INT', 'TERM', 'PIPE', 'XCPU', 'XFSZ')
+
+
+def both(*steps):
+    """Several fixture steps, one after another."""
+    def step(work):
+        for one in steps:
+            one(work)
+    return step
+
+
+def small_member(name):
+    """A member of a few bytes."""
+    def step(work):
+        (work / name).write_bytes(gzip.compress(b'a few bytes\n', 6, mtime=0))
+        os.utime(work / name, (T0, T0))
+    return step
+
+
 def signal_rows():
     """sig-*: an interrupt (0x03 into the controlling terminal), a
     termination or a hang-up (one signal to the program's own pid) while a
@@ -1907,9 +1933,33 @@ def signal_rows():
            Case('sig-term-decompress', ['gunzip', 'big.gz'], member, interrupt=('TERM', 'big', 1 << 20)),
            Case('sig-hup-compress', ['gzip', '-9', 'big'], text, interrupt=('HUP', 'big.gz', 1)),
            Case('sig-hup-decompress', ['gzip', '-d', 'big.gz'], member, interrupt=('HUP', 'big', 1 << 20)),
+           # The other three that take an unfinished output with them.
+           Case('sig-pipe-compress', ['gzip', 'big'], text, interrupt=('PIPE', 'big.gz', 1)),
+           Case('sig-pipe-decompress', ['gzip', '-d', 'big.gz'], member, interrupt=('PIPE', 'big', 1 << 20)),
+           Case('sig-xcpu-compress', ['gzip', 'big'], text, interrupt=('XCPU', 'big.gz', 1)),
+           Case('sig-xcpu-decompress', ['gzip', '-d', 'big.gz'], member, interrupt=('XCPU', 'big', 1 << 20)),
+           Case('sig-xfsz-compress', ['gzip', 'big'], text, interrupt=('XFSZ', 'big.gz', 1)),
+           Case('sig-xfsz-decompress', ['gzip', '-d', 'big.gz'], member, interrupt=('XFSZ', 'big', 1 << 20)),
+           # A file that may not grow further, with no signal sent from outside.
+           Case('sig-limit-compress', ['gzip', 'big'], text, most=100000),
+           Case('sig-limit-decompress', ['gzip', '-d', 'big.gz'], member, most=100000),
+           # GNU gzip says it in other words ("File too large").
+           Case('sig-limit-ignored', ['gzip', '-d', 'big.gz'], member, most=100000, ignored=('XFSZ',),
+                expect={'status': 1, 'absent': ['big'], 'unchanged': ['big.gz']}),
            Case('sig-pipe-dc', ['gzip', '-dc', 'big.gz'], member, close_after=10),
            Case('sig-pipe-zcat', ['zcat', 'big.gz'], member, close_after=10),
            Case('sig-pipe-c', ['gzip', '-c', 'big'], text, close_after=10)]
+    # Ignored when the program starts, it stays ignored: for the first file
+    # and for one after it.
+    for how in ENDERS:
+        out.append(Case('sig-%s-ignored' % how.lower(), ['gzip', 'big'], text, interrupt=(how, 'big.gz', 1),
+                        ignored=(how,), compressed=True))
+    for how in ('HUP', 'INT', 'TERM'):
+        out.append(Case('sig-%s-ignored-second' % how.lower(), ['gzip', '-d', 'a.gz', 'big.gz'],
+                        both(small_member('a.gz'), member), interrupt=(how, 'big', 1 << 20), ignored=(how,)))
+    # The first file's output is whole and stays, the second's goes.
+    out.append(Case('sig-term-second', ['gzip', '-d', 'a.gz', 'big.gz'], both(small_member('a.gz'), member),
+                    interrupt=('TERM', 'big', 1 << 20)))
     return out
 
 
@@ -2024,7 +2074,8 @@ def run(case, side, bindir):
             status, out, err = on_terminal(case, work, env)
         else:
             done = subprocess.run(case.argv, cwd=work, input=case.stdin, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, env=env, timeout=case.timeout)
+                                  stderr=subprocess.PIPE, env=env, timeout=case.timeout,
+                                  preexec_fn=beginning(case) if case.most is not None else None)
             status, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as expired:
         status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
@@ -2069,6 +2120,19 @@ def reached(path, size, deadline, running):
     return False
 
 
+def beginning(case):
+    """What the program's process does before it starts: every signal a row
+    names has its default, or is ignored where the row says so, and a file
+    may grow to case.most bytes."""
+    def begin():
+        for how in ENDERS:
+            number = getattr(signal, 'SIG' + how)
+            signal.signal(number, signal.SIG_IGN if how in case.ignored else signal.SIG_DFL)
+        if case.most is not None:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (case.most, case.most))
+    return begin
+
+
 def interrupted(case, work, env):
     """Run a case and deliver its interrupt once its output has grown: 0x03
     into the pty that is the program's controlling terminal, or one signal
@@ -2080,6 +2144,7 @@ def interrupted(case, work, env):
         pid, master = pty.fork()
         if pid == 0:
             try:
+                beginning(case)()
                 os.chdir(work)
                 os.execvpe(case.argv[0], case.argv, env)
             finally:
@@ -2118,7 +2183,7 @@ def interrupted(case, work, env):
         os.close(master)
         return (ended(state['code']) if sent else 'finished first'), bytes(got), b''
     child = subprocess.Popen(case.argv, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE)
+                             stderr=subprocess.PIPE, preexec_fn=beginning(case))
     recorded = child.pid
     sent = False
     if reached(work / path, size, deadline, lambda: child.poll() is None) and child.poll() is None:
