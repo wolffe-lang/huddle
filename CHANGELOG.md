@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
 - huddle is faster everywhere it was measured, with the same compressed bytes
   at every level. Processor time as a share of 0.1.1's, on 42 fixed workloads
   on Linux x86-64, both programs measured side by side:
@@ -24,20 +23,9 @@
 - Memory no longer grows with the number of files: compressing those 1,500
   files peaks at 3.8 MB where 0.1.1 took 1.3 GB, and decompressing them at
   3.1 MB where it took 65 MB.
-- Many files in one run share one set of buffers and tables.
-- Compression compares matches eight bytes at a time.
-- Reading files, filling the match window, stored blocks, long matches and
-  runs move eight bytes at a time, and one input page serves a whole run.
-- Copying a match during decompression may store up to 7 bytes past its end,
-  where the next bytes go anyway, so a short match takes one move.
-- Decompression reads coded blocks eight bytes at a time and finds codes of up
-  to 11 bits, and distance codes of up to 9, in one lookup each. What is made
-  is the same, also from a damaged stream or one cut short.
-- Compression keeps the bits that wait in one word and writes them eight bytes
-  at a time.
-- Decompression makes a block's lookup tables by doubling them, reads its code
-  lengths by lookup, and keeps the tables' memory for the whole run. This
-  matters most for small files.
+- The speed comes from moving and comparing bytes eight at a time, from
+  reading and writing the coded bits in whole words, and from making buffers,
+  tables and signal handling once a run.
 - A hang-up, interrupt or termination that was ignored when huddle started, as
   `nohup` ignores a hang-up, stays ignored. Before, it ended the run and the
   output was removed.
@@ -45,11 +33,10 @@
   processor time now remove an unfinished output, as GNU gzip does.
 - A signal that comes just as an output is created no longer leaves an empty
   file.
-- A run over many files prepares for signals once and no longer for each file.
-  A signal between two files ends the run and leaves the finished file alone.
-- Each file is looked up once, where it was twice or three times. An output's
-  owner and mode are set through the open file, so another file that takes its
-  name cannot get them.
+- An output's owner and mode are set through the open file, so another file
+  that takes its name cannot get them.
+- Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every
+  program built with wolf contains.
 
 ## 0.1.1 — 2026-12-18
 
