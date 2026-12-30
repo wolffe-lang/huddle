@@ -1,0 +1,125 @@
+//! member: false
+//! One row alone in its program: a dynamic block's header read from each of
+//! the eight places in a byte, cut after every byte of it and with every bit
+//! of it wrong in turn, in chunks of several sizes. How each trial ends, what
+//! it made and where it left the input add up to one sum, taken once from the
+//! reader that took every code length bit by bit.
+
+use flate
+
+struct Bits {
+    out: List[byte],
+    hold: int,
+    n: int,
+}
+
+fn put_bit(mut b: Bits, bit: int) {
+    b.hold = b.hold | bit << b.n
+    b.n += 1
+    if b.n == 8 {
+        (mut b.out).push(b.hold as byte)
+        b.hold = 0
+        b.n = 0
+    }
+}
+
+fn put_low(mut b: Bits, value: int, width: int) {
+    for i in 0..width { put_bit(mut b, value >> i & 1) }
+}
+
+// A fixed block, not the last: 10 bits with nothing in it, 19 with one byte
+// of a nine-bit code (RFC 1951 §3.2.6).
+fn fixed(mut b: Bits, full: bool) {
+    put_low(mut b, 2, 3)
+    if full { for i in 0..9 { put_bit(mut b, 460 >> 8 - i & 1) } }
+    put_low(mut b, 0, 7)
+}
+
+fn text(n: int, words: List[str], seed: int) -> List[byte] {
+    var out = List[byte]()
+    var x = seed
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        for v in words[(x >> 16) % words.len].bytes() { (mut out).push(v) }
+        if x >> 20 & 3 == 0 { (mut out).push((32 + (x >> 8 & 63)) as byte) }
+    }
+    out
+}
+
+fn packed(plain: List[byte]) -> List[byte] {
+    var from = flate.input_bytes(plain, 65536)
+    var w = flate.bits_bytes()
+    let _ = flate.deflate(mut from, mut w, 6) else |_| { assert(false); return List[byte]() }
+    flate.bits_flush(mut w) else |_| { assert(false) }
+    copy w.collected
+}
+
+fn add(sum: int, v: int) -> int { (sum * 131 + v + 7) % 2305843009213693951 % 1000000007 }
+
+fn trial(sum: int, data: List[byte], chunk: int, look: bool) -> int {
+    var r = flate.input_bytes(data, chunk)
+    r.lookahead = look
+    var o = flate.output_discard()
+    var how = 0
+    flate.inflate(mut r, mut o) else |e| match e {
+        truncated => { how = 1 },
+        invalid => { how = 2 },
+        io => { how = 3 },
+    }
+    flate.output_flush(mut o) else |_| { assert(false) }
+    var s = add(sum, how)
+    s = add(s, o.made)
+    s = add(s, flate.crc32_value(o.crc))
+    s = add(s, flate.input_consumed(r))
+    add(s, r.bit)
+}
+
+fn main() {
+    let plains = [
+        text(700, ["the ", "of ", "page", "and a ", "stream, ", "in", "\n"], 5),
+        text(700, ["let x = ", "0..n ", "[i] ", ") ", "(mut out).push(", "return ", "1", ";\n"], 9),
+        text(300, ["ab", "abc", "b", "aaab"], 3),
+    ]
+    var sum = 0
+    var trials = 0
+    for which in 0..plains.len {
+        let raw = packed(plains[which])
+        // The block is dynamic and the last.
+        assert(raw[0] as int & 7 == 5)
+        for shift in 0..8 {
+            region place {
+                var b = Bits { out: List[byte](), hold: 0, n: 0 }
+                // An odd place takes one full block, 19 bits.
+                if shift % 2 == 1 { fixed(mut b, true) }
+                while b.n != shift { fixed(mut b, false) }
+                let before = b.out.len * 8 + b.n
+                for v in raw { put_low(mut b, v as int, 8) }
+                while b.n != 0 { put_bit(mut b, 0) }
+                let whole = copy b.out
+                sum = trial(sum, whole, whole.len, true)
+                for cut in before / 8..before / 8 + 72 {
+                    for chunk in [1, 2, 3, 7, 400] {
+                        region one {
+                            sum = trial(sum, whole[0..cut], chunk, true)
+                            sum = trial(sum, whole[0..cut], chunk, false)
+                        }
+                        trials += 2
+                    }
+                }
+                for bit in before..before + 440 {
+                    region one {
+                        var bad = copy whole
+                        bad[bit / 8] = (bad[bit / 8] as int ^ 1 << bit % 8) as byte
+                        sum = trial(sum, bad, whole.len, true)
+                        sum = trial(sum, bad, 2, false)
+                    }
+                    trials += 2
+                }
+            }
+        }
+    }
+    let want = 480038812
+    if sum != want { print("{trials} trials add up to {sum}, not {want}") }
+    assert(sum == want)
+    print("PASS header-cuts")
+}
