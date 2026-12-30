@@ -379,7 +379,6 @@ fn open_input(path: str, follow: bool) -> fs.File ! {refused} {
 // the status.
 fn existing(prog: str, o: cli.Options, out: str, mut run: Run) -> int {
     if !present(out) { return GO_ON }
-    let_signals_be(mut run)
     if !o.force {
         let terminal = io.is_terminal(fs.stdin()) else false
         if !terminal { return exists_warning(prog, out) }
