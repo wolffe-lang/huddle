@@ -705,7 +705,7 @@ fn write_symbols(mut w: BitOutput, blk: Block, t: Tables, lit: Codes, dist: Code
             w.buf[d] = hold as int as byte
             w.buf[d + 1] = (hold >> 8) as int as byte
             w.buf[d + 2] = (hold >> 16) as int as byte
-            w.buf[d + 3] = (hold >> 24) as int as byte
+            w.buf[d + 3] = (hold >> (24 + (held >> 7)) as wrapping[i64]) as int as byte
             w.buf[d + 4] = (hold >> 32) as int as byte
             w.buf[d + 5] = (hold >> 40) as int as byte
             w.buf[d + 6] = (hold >> 48) as int as byte
