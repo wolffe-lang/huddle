@@ -181,7 +181,7 @@ fn double(mut cells: List[wrapping[u32]], size: int) {
         while i + 4 <= size {
             if cells.len < 2048 { break }
             let d = size + i
-            if i < 0 || i > 2044 || d < 0 || d > 2044 { break }
+            if i < 0 || d < 0 || i > cells.len - 4 || d > cells.len - 4 { break }
             let a = cells[i]
             let b = cells[i + 1]
             let c = cells[i + 2]
