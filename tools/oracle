@@ -123,6 +123,11 @@ class Case:
     ignored  the names of signals ignored when the program starts, as nohup
              ignores a hang-up;
     most     the largest file the program may write, in bytes (ulimit -f);
+    failing  the step of writing an output file that the host refuses with an
+             input/output error: 'flush' (putting it on the disk) or 'close'.
+             A small library loaded before the program does it, and leaves a
+             mark; met says whether the program should come to that step, and
+             a side that does otherwise has a status that says so;
     close_after N: N bytes of standard output are read, then the pipe is
              closed (a reader that goes away), and the program runs on.
     """
@@ -130,13 +135,14 @@ class Case:
     def __init__(self, name, argv, setup=None, stdin=b'', timeout=60, compressed=False, level=None, env=None,
                  links=(), own_text=False, tty=None, typed=b'', answer=None, atime=(), owners=False, expect=None,
                  differ=False, blocked=None, interrupt=None, close_after=None,
-                 ignored=(), most=None):
+                 ignored=(), most=None, failing=None, met=True):
         self.name, self.argv, self.setup, self.stdin, self.timeout = name, argv, setup, stdin, timeout
         self.compressed, self.level = compressed, level
         self.env, self.links, self.own_text, self.tty, self.typed, self.answer = env or {}, links, own_text, tty, typed, answer
         self.atime, self.owners, self.expect, self.differ, self.blocked = atime, owners, expect, differ, blocked
         self.interrupt, self.close_after = interrupt, close_after
         self.ignored, self.most = ignored, most
+        self.failing, self.met = failing, met
 
 
 def gnu_member(data, level, named=None):
@@ -1980,12 +1986,37 @@ def signal_rows():
     return out
 
 
+def last_step_rows():
+    """last-*: the host refuses the last step of writing an output file, its
+    flush (asked for with --synchronous) or its close. The input is kept, no
+    output stays, the status is 1, and the files after it are left alone."""
+    two = both(loose('a', b'a few bytes\n'), loose('b', b'more bytes\n'))
+    packed = both(small_member('a.gz'), small_member('b.gz'))
+    out = []
+    for step in ('flush', 'close'):
+        for way, setup, argv, names, made in (('compress', two, ['gzip'], ['a', 'b'], '%s.gz'),
+                                              ('decompress', packed, ['gzip', '-d'], ['a.gz', 'b.gz'], '%.1s')):
+            for form, options, files in (('plain', [], 1), ('synchronous', ['--synchronous'], 1),
+                                         ('two', ['--synchronous'], 2), ('v', ['-v', '--synchronous'], 1),
+                                         ('k', ['-k', '--synchronous'], 1)):
+                given = names[:files]
+                kw = dict(failing=step, met=step == 'close' or form != 'plain', compressed=way == 'compress')
+                if step == 'close':
+                    # What happens today: the runtime does not say that a
+                    # close failed.
+                    kw.update(blocked='wolf-lang#1399', expect={'status': 0, 'exists': [made % n for n in given],
+                                                                'absent': [] if form == 'k' else given})
+                out.append(Case('last-%s-%s-%s' % (step, way, form), argv + options + given, setup, **kw))
+    return out
+
+
 def all_cases():
     return (decompression_cases() + plant_cases() + compression_cases() + size_cases() + option_cases() +
             name_cases() + env_cases() + header_cases() + output_cases() + suffix_cases() + kind_cases() +
             tty_cases() + status_cases() + notyet_cases() + blocked_cases() + member_cases() + damage_cases() +
             listing_cases() + verbose_cases() + test_cases() + quoted_cases() + walk_cases() + zip_cases() +
-            divergence_cases() + window_cases() + prefix_cases() + signal_rows())
+            divergence_cases() + window_cases() + prefix_cases() + signal_rows() +
+            last_step_rows())
 
 
 def put(directory, name, data, mtime=T0, mode=0o644):
@@ -2062,6 +2093,75 @@ def clear(path):
         shutil.rmtree(path)
 
 
+REFUSING = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* The host's own calls: on macOS a replaced call made in here is the host's; elsewhere it is looked up. */
+#ifdef __APPLE__
+#define HOST(name) name
+#define NEW(name) new_##name
+#define PUT(name) __attribute__((used, section("__DATA,__interpose"))) static const void *put_##name[2] = { (const void *)new_##name, (const void *)name };
+#else
+#define HOST(name) ((int (*)(int))dlsym(RTLD_NEXT, #name))
+#define NEW(name) name
+#define PUT(name)
+#endif
+
+/* Whether step is the one to refuse, and fd a file being written; if so the mark is left. */
+static int refuse(const char *step, int fd) {
+    const char *want = getenv("REFUSED_STEP"), *mark = getenv("REFUSED_MARK");
+    struct stat s;
+    int mode = fd > 2 ? fcntl(fd, F_GETFL) : -1;
+    if (!want || !mark || strcmp(want, step) != 0 || mode < 0 || (mode & O_ACCMODE) == O_RDONLY) return 0;
+    if (fstat(fd, &s) != 0 || !S_ISREG(s.st_mode)) return 0;
+    int left = open(mark, O_WRONLY | O_CREAT, 0600);
+    if (left >= 0) HOST(close)(left);
+    return 1;
+}
+static int no(void) { errno = EIO; return -1; }
+int NEW(fsync)(int fd) { return refuse("flush", fd) ? no() : HOST(fsync)(fd); }
+PUT(fsync)
+int NEW(close)(int fd) {
+    int bad = refuse("close", fd), answer = HOST(close)(fd);
+    return bad ? no() : answer;
+}
+PUT(close)
+#ifdef __APPLE__
+int new_fcntl(int fd, int call, ...) {
+    va_list list;
+    va_start(list, call);
+    void *with = va_arg(list, void *);
+    va_end(list);
+    return call == F_FULLFSYNC && refuse("flush", fd) ? no() : fcntl(fd, call, with);
+}
+PUT(fcntl)
+#else
+int fdatasync(int fd) { return refuse("flush", fd) ? no() : HOST(fdatasync)(fd); }
+#endif
+"""
+
+
+def refusing():
+    """The library that refuses one step, built once from the text above."""
+    where = WORK / 'refusing'
+    made = where / ('refusing-%s.so' % hashlib.sha256(REFUSING.encode()).hexdigest()[:16])
+    if not made.exists():
+        where.mkdir(parents=True, exist_ok=True)
+        source = where / 'refusing.c'
+        source.write_text(REFUSING)
+        kind = ['-dynamiclib'] if sys.platform == 'darwin' else ['-shared', '-fPIC']
+        subprocess.run(['cc', '-O1', '-Wall', '-Werror'] + kind + ['-o', str(made), str(source)], check=True)
+    return made.resolve()
+
+
 def run(case, side, bindir):
     base = WORK / 'runs' / case.name / side
     clear(base)
@@ -2091,6 +2191,10 @@ def run(case, side, bindir):
     env = {'PATH': '%s:/usr/bin:/bin' % bindir, 'LC_ALL': 'C', 'TZ': 'UTC', 'SHELL': '/bin/sh',
            'HOME': str(home), 'TMPDIR': str(home)}
     env.update(case.env)
+    mark = home / 'mark'
+    if case.failing:
+        env.update({'DYLD_INSERT_LIBRARIES' if sys.platform == 'darwin' else 'LD_PRELOAD': str(refusing()),
+                    'REFUSED_STEP': case.failing, 'REFUSED_MARK': str(mark)})
     # The program is found as a shell finds it, by its name through PATH, so
     # its argv[0] is that name: GNU gzip's option errors print argv[0] as given.
     try:
@@ -2109,6 +2213,8 @@ def run(case, side, bindir):
         status, out, err = 'timeout', expired.stdout or b'', expired.stderr or b''
     except OSError as error:
         status, out, err = 'cannot run: %s' % error.strerror, b'', b''
+    if case.failing and mark.exists() != case.met:
+        status = '%s %s the step that fails' % (side, 'never came to' if case.met else 'came to')
     return {'status': status, 'stdout': out, 'stderr': err, 'before': before,
             'tree': tree(work, case.compressed, {path for path, _ in case.links}, case.atime, case.owners)}
 
@@ -2506,7 +2612,7 @@ def compare(cases, left, right, label):
                           flush=True)
                     continue
                 COUNTS['blocked'] += 1
-                print('BLOCKED %s %s: GNU gzip status %s, huddle refuses by name (status %s)' %
+                print('BLOCKED %s %s: GNU gzip status %s, huddle status %s, as stated' %
                       (case.blocked, case.name, gnu.get('status', 'refused'), got['status']), flush=True)
                 continue
         else:
