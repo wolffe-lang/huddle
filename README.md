@@ -200,6 +200,13 @@ the trailer at every chunk size. The command oracle's `prefix-` cases
 compare every cut of four small members with GNU gzip, including a pair
 of 15-bit codes and a one-symbol tree with no distances.
 
+It also counts what a small file pays before its first byte, over 300 texts
+of 100 to 25,000 bytes: at most 0.75 stores for each cell of the lookup
+tables, where four cells moved together are one store, at most 2.5 steps to
+turn a code round, and at most one single-bit read for two code lengths.
+Tables for 2,000 sets of code lengths, made one after the other in the same
+memory, are held cell by cell to a reader that takes the codes bit by bit.
+
 `tools/output-work` builds a separate copy of the codec with counters.
 It checks that each match byte takes one store and no call to the literal
 writer, that long matches and runs move by words, that a short match from
@@ -235,7 +242,8 @@ costs, so on Linux `tools/copy-code` reads the release binary: each path
 must hold a loop that loads eight or sixteen bytes and stores the same
 register, with no call and no single-byte store inside it. The reader
 of coded blocks must load its next eight bytes in one move, and their
-writer must store them so.
+writer must store them so. The lookup tables must be doubled four cells
+at a time.
 
 `tools/file-memory` compares the peak for 500 small files with the peak
 for one file that fills every buffer, compressing, decompressing, testing,
