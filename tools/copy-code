@@ -24,6 +24,11 @@ copy-code-put is the writer of coded blocks: inside a loop it must store a
 word into the page in one move, a word it made and did not load from a page.
 That it calls nothing for a symbol is counted by tools/bulk-work.
 
+copy-code-table makes a block's lookup tables: both of its loops, one for each
+length a table has, must move four cells of four bytes in one load and one
+store, with no single cell stored beside them. tools/prefix-work counts such a
+move as one store.
+
     tools/copy-code [--bin PATH]
 """
 import argparse
@@ -134,6 +139,26 @@ def word_made(body):
     return ''
 
 
+def cell_loops(body):
+    """The loops of body that move four table cells at once and store none alone, as texts."""
+    index = {address: n for n, (address, _) in enumerate(body)}
+    good = []
+    for n, (address, text) in enumerate(body):
+        jump = re.match(r'j[a-z]+ (?:0x)?([0-9a-f]+)\b', text)
+        start = index.get(int(jump[1], 16), n + 1) if jump else n + 1
+        lines = [line for _, line in body[start:n + 1]]
+        if not lines or any(re.match(r'call|movl? +%\w+, ?.*\(', line) for line in lines):
+            continue
+        cells = r'(?:0x[0-9a-f]+)?\(%r\w+,\s?%r\w+,\s?4\)'
+        loads = [re.match(r'mov(?:ups|aps|dqu|dqa) %s,\s?(%%xmm\d+)$' % cells, line) for line in lines]
+        for at, load in enumerate(loads):
+            store = load and [line for line in lines[at + 1:] if re.match(r'mov(?:ups|aps|dqu|dqa) %s,\s?%s$' % (load[1], cells), line)]
+            if store:
+                good.append('%s; %s; loop of %d at %x' % (lines[at], store[0], len(lines), body[start][0]))
+                break
+    return good
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--bin', type=Path, default=ROOT / 'target/release/huddle')
@@ -160,6 +185,9 @@ def main():
     good = [name + ': ' + word for name, word in seen if word]
     print('PASS copy-code-put ' + good[0] if good else 'FAIL copy-code-put no word of bits stored in one move')
     failed += not good
+    good = [name + ': ' + loop for name in ('double', 'prefixes', 'tree') for body in found.get(name, []) for loop in cell_loops(body)]
+    print('PASS copy-code-table ' + ' and '.join(good) if len(good) >= 2 else 'FAIL copy-code-table %d of 2 loops move four cells at once' % len(good))
+    failed += len(good) < 2
     return int(failed != 0)
 
 
