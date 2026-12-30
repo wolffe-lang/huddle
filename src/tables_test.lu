@@ -1,0 +1,49 @@
+//! member: false
+//! One row alone in its program: members one after another in one input, some
+//! with the fixed codes and some with their own, in every order two kinds
+//! can follow each other. Each is held to its CRC-32 and length, so a table
+//! left by the block before shows.
+
+use std.fs
+use flate
+use gz
+
+fn text(n: int, seed: int) -> List[byte] {
+    let words = ["table ", "of ", "a ", "block", "that ", "came ", "before", ", "]
+    var out = List[byte]()
+    var x = seed
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        for b in words[x >> 16 & 7].bytes() { (mut out).push(b) }
+        if x >> 20 & 3 == 0 { (mut out).push((48 + (x >> 8 & 63)) as byte) }
+    }
+    out
+}
+
+fn main() {
+    var all = List[byte]()
+    var made = 0
+    // Lengths; a short text takes the fixed codes, a long one its own.
+    let sizes = [900, 3, 5, 1400, 2, 700, 1000, 4]
+    for i in 0..sizes.len {
+        let plain = text(sizes[i], i + 3)
+        var from = flate.input_bytes(plain, 65536)
+        var w = flate.bits_bytes()
+        let origin = gz.Origin { named: false, name: "", mtime: 0 }
+        let _ = gz.encode(mut from, mut w, origin, 6) else |_| { assert(false); return }
+        let kind = w.collected[10] as int & 7
+        assert(kind == (if sizes[i] < 100 then 3 else 5))
+        for b in w.collected { (mut all).push(b) }
+        made += plain.len
+    }
+    for chunk in [65536, 300, 1] {
+        var r = flate.input_bytes(all, chunk)
+        let rep = gz.decode(mut r, fs.stdout(), false, "x.gz", false, gz.NO_PASS, "")
+        if rep.status != 0 || rep.made != made {
+            print("chunk {chunk}: status {rep.status}, {rep.made} bytes of {made}")
+        }
+        assert(rep.status == 0 && rep.notes.len == 0 && rep.made == made)
+        assert(rep.consumed == all.len)
+    }
+    print("PASS member-tables")
+}
