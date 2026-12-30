@@ -453,7 +453,7 @@ fn quick(
     var at = r.pos + 1
     var why = ROOM_GONE
     var wrong = false
-    while at + 8 <= r.end && used <= 65536 - ROUND {
+    while at + 8 <= r.end && used <= 65536 - ROUND && used < first + 3 {
         if at < 0 || r.buf.len < 8 || at > r.buf.len - 8 { break }
         let next = low(r.buf[at]) |
             low(r.buf[at + 1]) << 8 |
