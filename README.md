@@ -302,7 +302,11 @@ to catch a difference. A case may also interrupt the program once an
 output file has grown, by writing the interrupt character into the terminal
 it runs on or by sending one signal to the program's own process, or close
 its output pipe after a few bytes; the self-test holds both GNU gzip runs to
-the same end and sees a gzip that ignores those signals differ.
+the same end and sees a gzip that ignores those signals differ. A case may
+start with signals ignored, as `nohup` does, or with a limit on file size.
+On Linux `tools/signal-sweep` sends a termination at every system call of a
+run over three files, one run for each, and checks that no file is lost and
+no unfinished output stays.
 `tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
