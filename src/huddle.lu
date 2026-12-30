@@ -103,7 +103,8 @@ fn heeded() -> int {
     let ends = signal.interrupt() | signal.terminate() | signal.reload()
     let set = ends | signal.broken_pipe() | signal.cpu_limit() | signal.file_limit()
     let off = signal.ignored() else |_| { 0 }
-    set - (set & off)
+    if off < 0 { return 0 }
+    set
 }
 
 // From before an output file is created until it is closed, those signals
