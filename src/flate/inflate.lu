@@ -207,7 +207,10 @@ fn double(mut cells: List[wrapping[u32]], size: int) {
 // on to the next code's from its high end, and a wider code only adds a zero
 // there. Every cell is written from the first, whatever the last block left.
 fn prefixes(mut t: Tree, alphabet: int) {
-    t.cells[0] = 0
+    for i in 0..1 << t.width {
+        t.cells[i] = 0
+        t.cells[0] = 0
+    }
     var key = 0, offset = 0, size = 1
     for n in 1..t.width + 1 {
         double(mut t.cells, size)
