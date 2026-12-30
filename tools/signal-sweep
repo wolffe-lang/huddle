@@ -8,6 +8,11 @@ its input or as its output, no output is unfinished, the program has ended by
 that signal unless it was already leaving, and at most one more file was
 finished once the signal had come. signal-sweep-ignored does it again with
 the signal ignored from the start: then every run finishes its three files.
+signal-sweep-passed decompresses with a file that is passed over between the
+first and the second.
+
+file-calls-signals counts instead: listening for signals is set up for a run
+and not for every file, and each file still has its three looks for one.
 
     tools/signal-sweep [--bin PATH]
 """
@@ -24,6 +29,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORK = ROOT / 'target' / 'signal-sweep'
 NAMES = ['one', 'two', 'three']
 DATA = {n: b''.join(b'%s %d\n' % (n.encode(), i * i) for i in range(400)) for n in NAMES}
+NOTE = b'no member, and no suffix that says one\n'
 TERM = 15
 MOST = 2000
 
@@ -34,7 +40,8 @@ MOST = 2000
 # SWEEP_DONE were finished when it came, and how many threads were ended at a
 # stop: when one thread ends the process, the kernel ends the others too, even
 # one whose stop has just been told, and a request about it then finds no such
-# process. Such a thread must never be heard of again but for its end.
+# process. Such a thread must never be heard of again but for its end. A second
+# line has the first thread's calls by number, as number:count.
 TRACER = r'''
 #define _GNU_SOURCE
 #include <errno.h>
@@ -57,6 +64,7 @@ int main(int argc, char **argv) {
     if (argc < 6 || strcmp(argv[4], "--") != 0) { fprintf(stderr, "sweep: usage\n"); return 97; }
     long at = atol(argv[2]), count = 0, number = -1, gone = 0, ended = 0;
     pid_t lost[16];
+    static long by[1024];
     pid_t pid = fork();
     if (pid < 0) die("fork");
     if (pid == 0) {
@@ -91,6 +99,7 @@ int main(int argc, char **argv) {
                 lost[ended++] = got;
                 continue;
             }
+            if (begun && got == pid && c.op == 1 && c.nr < 1024) by[c.nr]++;
             if (begun && got == pid && c.op == 1 && ++count == at) {
                 number = (long)c.nr;
                 char names[4096], *rest = names, *one;
@@ -105,11 +114,12 @@ int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "w");
     if (!f) die(argv[1]);
     fprintf(f, "%ld %d %ld %ld %ld\n", count, status, number, gone, ended);
+    for (int i = 0; i < 1024; i++) if (by[i]) fprintf(f, "%d:%ld ", i, by[i]);
     if (fclose(f) != 0) die("close");
     return 0;
 }
 '''
-EXIT_GROUP = 231
+READ, SIGACTION, EXIT_GROUP = 0, 13, 231
 
 
 def fresh(where, packed):
@@ -123,23 +133,34 @@ def fresh(where, packed):
             (where / n).write_bytes(DATA[n])
 
 
-def run(tracer, binary, packed, at, ignored):
+def traced(tracer, binary, arguments, at, ignored, done=()):
+    """PROGRAM ARGUMENT... under the tracer, in the work directory: the numbers it wrote, the calls by number, and what was said."""
+    out = WORK / 'out'
+    out.unlink(missing_ok=True)
+    ran = subprocess.run([str(tracer), str(out), str(at), '1' if ignored else '0', '--', str(binary)] + arguments,
+                         cwd=WORK / 'files', stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                         env={'PATH': '/usr/bin:/bin', 'SWEEP_DONE': ':'.join(done)})
+    if ran.returncode != 0:
+        raise SystemExit('signal-sweep: the tracer failed: ' + ran.stderr.decode(errors='replace')[-300:])
+    first, _, second = out.read_text().partition('\n')
+    return [int(x) for x in first.split()], {int(k): int(v) for k, v in (x.split(':') for x in second.split())}, ran.stderr
+
+
+def run(tracer, binary, packed, at, ignored, passed=False):
     """One traced run: calls, wait status, the call the signal came at, the
     inputs gone by then, the threads ended at a stop, and what was said."""
     where = WORK / 'files'
     fresh(where, packed)
     given = [n + '.gz' if packed else n for n in NAMES]
-    out = WORK / 'out'
-    out.unlink(missing_ok=True)
-    done = subprocess.run([str(tracer), str(out), str(at), '1' if ignored else '0', '--', str(binary)] +
-                          (['-d'] if packed else []) + given, cwd=where, stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=60, env={'PATH': '/usr/bin:/bin', 'SWEEP_DONE': ':'.join(given)})
-    if done.returncode != 0:
-        raise SystemExit('signal-sweep: the tracer failed: ' + done.stderr.decode(errors='replace')[-300:])
-    return [int(x) for x in out.read_text().split()] + [done.stderr]
+    named = list(given)
+    if passed:
+        (where / 'note').write_bytes(NOTE)
+        named.insert(1, 'note')
+    numbers, _, said = traced(tracer, binary, (['-d'] if packed else []) + named, at, ignored, given)
+    return numbers + [said]
 
 
-def faults(packed, status, number, before, ignored):
+def faults(packed, status, number, before, ignored, passed=False):
     """What is wrong with the files and the status after one run."""
     where = WORK / 'files'
     wrong, finished = [], 0
@@ -157,11 +178,13 @@ def faults(packed, status, number, before, ignored):
             finished += 1
             if not whole:
                 wrong.append('%s is lost' % n)
-    extra = sorted(set(os.listdir(where)) - {n + e for n in NAMES for e in ('', '.gz')})
+    if passed and (not (where / 'note').exists() or (where / 'note').read_bytes() != NOTE):
+        wrong.append('the file passed over was touched')
+    extra = sorted(set(os.listdir(where)) - ({'note'} if passed else set()) - {n + e for n in NAMES for e in ('', '.gz')})
     if extra:
         wrong.append('left behind: ' + ' '.join(extra))
     by_signal = os.WIFSIGNALED(status) and os.WTERMSIG(status) == TERM
-    clean = os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    clean = os.WIFEXITED(status) and os.WEXITSTATUS(status) == (2 if passed else 0)
     if ignored:
         if not clean or finished != 3:
             wrong.append('an ignored signal was not ignored')
@@ -172,19 +195,19 @@ def faults(packed, status, number, before, ignored):
     return wrong
 
 
-def sweep(tracer, binary, row, packed, ignored):
-    calls, status, _, _, ended, said = run(tracer, binary, packed, 0, ignored)
-    if status != 0 or not 30 <= calls <= MOST:
+def sweep(tracer, binary, row, packed, ignored, passed=False):
+    calls, status, _, _, ended, said = run(tracer, binary, packed, 0, ignored, passed)
+    if status != (2 << 8 if passed else 0) or not 30 <= calls <= MOST:
         print('FAIL %s: a plain run made %d calls, status %d, %s' % (row, calls, status, said[:200]))
         return False
     bad, sent = 0, 0
     for at in range(1, calls + 1):
-        _, status, number, before, lost, _ = run(tracer, binary, packed, at, ignored)
+        _, status, number, before, lost, _ = run(tracer, binary, packed, at, ignored, passed)
         ended += lost
         if number < 0:
             continue
         sent += 1
-        wrong = faults(packed, status, number, before, ignored)
+        wrong = faults(packed, status, number, before, ignored, passed)
         if wrong:
             bad += 1
             if bad <= 12:
@@ -193,6 +216,28 @@ def sweep(tracer, binary, row, packed, ignored):
     good = bad == 0 and sent * 10 >= calls * 9
     print('%s %s: %d of %d calls, %d with a fault, %d threads ended at a stop' %
           ('PASS' if good else 'FAIL', row, sent, calls, bad, ended))
+    return good
+
+
+def file_calls(tracer, binary):
+    """What one more small file costs in calls: a run over 30 less one over 10, for each of the 20."""
+    seen = []
+    for files in (10, 30):
+        where = WORK / 'files'
+        shutil.rmtree(where, ignore_errors=True)
+        where.mkdir(parents=True)
+        names = ['f%02d.gz' % i for i in range(files)]
+        for name in names:
+            (where / name).write_bytes(gzip.compress(DATA['one'], 6, mtime=0))
+        numbers, calls, said = traced(tracer, binary, ['-d', '-k'] + names, 0, False)
+        if numbers[1] != 0 or len(os.listdir(where)) != 2 * files:
+            print('FAIL file-calls-signals: a run over %d files ended with %d, %s' % (files, numbers[1], said[:200]))
+            return False
+        seen.append(calls)
+    each = {n: (seen[1].get(n, 0) - seen[0].get(n, 0)) / 20 for n in set(seen[0]) | set(seen[1])}
+    good = each.get(SIGACTION, 0) <= 0.1 and each.get(READ, 0) >= 5
+    print('%s file-calls-signals: for each file rt_sigaction %.2f (at most 0.10), read %.2f (at least 5), rt_sigprocmask %.2f' %
+          ('PASS' if good else 'FAIL', each.get(SIGACTION, 0), each.get(READ, 0), each.get(14, 0)))
     return good
 
 
@@ -211,7 +256,9 @@ def main():
     binary = pathlib.Path(args.bin).resolve()
     good = [sweep(tracer, binary, 'signal-sweep-compress', False, False),
             sweep(tracer, binary, 'signal-sweep-decompress', True, False),
-            sweep(tracer, binary, 'signal-sweep-ignored', True, True)]
+            sweep(tracer, binary, 'signal-sweep-ignored', True, True),
+            sweep(tracer, binary, 'signal-sweep-passed', True, False, True),
+            file_calls(tracer, binary)]
     return 0 if all(good) else 1
 
 
