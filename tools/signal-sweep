@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""No file is lost whenever a signal comes (Linux).
+
+huddle compresses, and then decompresses, three small files in place. The run
+is repeated with one termination sent at its first system call, then at its
+second, and so on to the last. After every run each file is there whole, as
+its input or as its output, no output is unfinished, the program has ended by
+that signal unless it was already leaving, and at most one more file was
+finished once the signal had come. signal-sweep-ignored does it again with
+the signal ignored from the start: then every run finishes its three files.
+
+    tools/signal-sweep [--bin PATH]
+"""
+import argparse
+import gzip
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WORK = ROOT / 'target' / 'signal-sweep'
+NAMES = ['one', 'two', 'three']
+DATA = {n: b''.join(b'%s %d\n' % (n.encode(), i * i) for i in range(400)) for n in NAMES}
+TERM = 15
+MOST = 2000
+
+# sweep OUT K IGNORED -- PROGRAM ARGUMENT...
+# Follows PROGRAM and every thread of it. The K-th system call of its first
+# thread (0 for none) finds SIGTERM waiting. OUT gets the calls counted, the
+# wait status, the number of the K-th call, how many of the files named in
+# SWEEP_DONE were finished when it came, and how many threads were ended at a
+# stop: when one thread ends the process, the kernel ends the others too, even
+# one whose stop has just been told, and a request about it then finds no such
+# process. Such a thread must never be heard of again but for its end.
+TRACER = r'''
+#define _GNU_SOURCE
+#include <errno.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void die(const char *what) { fprintf(stderr, "sweep: %s: %s\n", what, strerror(errno)); _exit(97); }
+
+struct call { uint8_t op, pad[3]; uint32_t arch; uint64_t ip, sp, nr, args[6]; uint64_t more[4]; };
+
+int main(int argc, char **argv) {
+    if (argc < 6 || strcmp(argv[4], "--") != 0) { fprintf(stderr, "sweep: usage\n"); return 97; }
+    long at = atol(argv[2]), count = 0, number = -1, gone = 0, ended = 0;
+    pid_t lost[16];
+    pid_t pid = fork();
+    if (pid < 0) die("fork");
+    if (pid == 0) {
+        signal(SIGTERM, argv[3][0] == '1' ? SIG_IGN : SIG_DFL);
+        if (ptrace(PTRACE_TRACEME, 0, 0, 0) != 0) die("traceme");
+        raise(SIGSTOP);
+        execv(argv[5], argv + 5);
+        die(argv[5]);
+    }
+    int s, status = -1, begun = 0;
+    if (waitpid(pid, &s, 0) != pid || !WIFSTOPPED(s)) die("first stop");
+    long opt = PTRACE_O_EXITKILL | PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC | PTRACE_O_TRACECLONE;
+    if (ptrace(PTRACE_SETOPTIONS, pid, 0, opt) != 0) die("options");
+    if (ptrace(PTRACE_SYSCALL, pid, 0, 0) != 0) die("start");
+    for (;;) {
+        pid_t got = waitpid(-1, &s, __WALL);
+        if (got < 0) die("wait");
+        if (WIFEXITED(s) || WIFSIGNALED(s)) {
+            if (got != pid) continue;
+            status = s;
+            break;
+        }
+        for (long i = 0; i < ended; i++) if (lost[i] == got) { errno = 0; die("an ended thread stopped again"); }
+        int sig = WSTOPSIG(s), event = s >> 16, give = 0;
+        if (event) {
+            if (event == PTRACE_EVENT_EXEC) begun = 1;
+        } else if (sig == (SIGTRAP | 0x80)) {
+            struct call c;
+            memset(&c, 0, sizeof c);
+            if (ptrace(PTRACE_GET_SYSCALL_INFO, got, (void *)sizeof c, &c) <= 0) {
+                if (errno != ESRCH || got == pid || ended == 16) die("call");
+                lost[ended++] = got;
+                continue;
+            }
+            if (begun && got == pid && c.op == 1 && ++count == at) {
+                number = (long)c.nr;
+                char names[4096], *rest = names, *one;
+                const char *given = getenv("SWEEP_DONE");
+                snprintf(names, sizeof names, "%s", given ? given : "");
+                while ((one = strsep(&rest, ":")) != NULL) if (*one && access(one, F_OK) != 0) gone++;
+                if (syscall(SYS_tgkill, pid, pid, SIGTERM) != 0) die("send");
+            }
+        } else if (!(got != pid && sig == SIGSTOP)) give = sig;
+        if (ptrace(PTRACE_SYSCALL, got, 0, (void *)(long)give) != 0 && errno != ESRCH) die("go on");
+    }
+    FILE *f = fopen(argv[1], "w");
+    if (!f) die(argv[1]);
+    fprintf(f, "%ld %d %ld %ld %ld\n", count, status, number, gone, ended);
+    if (fclose(f) != 0) die("close");
+    return 0;
+}
+'''
+EXIT_GROUP = 231
+
+
+def fresh(where, packed):
+    """The three inputs, alone in an empty directory."""
+    shutil.rmtree(where, ignore_errors=True)
+    where.mkdir(parents=True)
+    for n in NAMES:
+        if packed:
+            (where / (n + '.gz')).write_bytes(gzip.compress(DATA[n], 6, mtime=0))
+        else:
+            (where / n).write_bytes(DATA[n])
+
+
+def run(tracer, binary, packed, at, ignored):
+    """One traced run: calls, wait status, the call the signal came at, the
+    inputs gone by then, the threads ended at a stop, and what was said."""
+    where = WORK / 'files'
+    fresh(where, packed)
+    given = [n + '.gz' if packed else n for n in NAMES]
+    out = WORK / 'out'
+    out.unlink(missing_ok=True)
+    done = subprocess.run([str(tracer), str(out), str(at), '1' if ignored else '0', '--', str(binary)] +
+                          (['-d'] if packed else []) + given, cwd=where, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=60, env={'PATH': '/usr/bin:/bin', 'SWEEP_DONE': ':'.join(given)})
+    if done.returncode != 0:
+        raise SystemExit('signal-sweep: the tracer failed: ' + done.stderr.decode(errors='replace')[-300:])
+    return [int(x) for x in out.read_text().split()] + [done.stderr]
+
+
+def faults(packed, status, number, before, ignored):
+    """What is wrong with the files and the status after one run."""
+    where = WORK / 'files'
+    wrong, finished = [], 0
+    for n in NAMES:
+        given, made = (where / (n + '.gz'), where / n) if packed else (where / n, where / (n + '.gz'))
+        whole = False
+        if made.exists():
+            try:
+                whole = (made.read_bytes() if packed else gzip.decompress(made.read_bytes())) == DATA[n]
+            except (OSError, EOFError, ValueError):
+                whole = False
+            if not whole:
+                wrong.append('%s is unfinished' % made.name)
+        if not given.exists():
+            finished += 1
+            if not whole:
+                wrong.append('%s is lost' % n)
+    extra = sorted(set(os.listdir(where)) - {n + e for n in NAMES for e in ('', '.gz')})
+    if extra:
+        wrong.append('left behind: ' + ' '.join(extra))
+    by_signal = os.WIFSIGNALED(status) and os.WTERMSIG(status) == TERM
+    clean = os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    if ignored:
+        if not clean or finished != 3:
+            wrong.append('an ignored signal was not ignored')
+    elif not by_signal and not (clean and finished == 3 and number == EXIT_GROUP):
+        wrong.append('the signal did not end the run (status %d)' % status)
+    elif finished > before + 1:
+        wrong.append('%d files were finished after the signal' % (finished - before))
+    return wrong
+
+
+def sweep(tracer, binary, row, packed, ignored):
+    calls, status, _, _, ended, said = run(tracer, binary, packed, 0, ignored)
+    if status != 0 or not 30 <= calls <= MOST:
+        print('FAIL %s: a plain run made %d calls, status %d, %s' % (row, calls, status, said[:200]))
+        return False
+    bad, sent = 0, 0
+    for at in range(1, calls + 1):
+        _, status, number, before, lost, _ = run(tracer, binary, packed, at, ignored)
+        ended += lost
+        if number < 0:
+            continue
+        sent += 1
+        wrong = faults(packed, status, number, before, ignored)
+        if wrong:
+            bad += 1
+            if bad <= 12:
+                print('  %s: call %d (number %d): %s' % (row, at, number, '; '.join(wrong)))
+    # Two threads wait for each other, so a run can be a few calls shorter.
+    good = bad == 0 and sent * 10 >= calls * 9
+    print('%s %s: %d of %d calls, %d with a fault, %d threads ended at a stop' %
+          ('PASS' if good else 'FAIL', row, sent, calls, bad, ended))
+    return good
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bin', default=str(ROOT / 'target' / 'release' / 'huddle'))
+    args = parser.parse_args()
+    if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+        print('SKIP signal-sweep: it follows system calls on Linux x86-64')
+        return 0
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir(parents=True)
+    source, tracer = WORK / 'sweep.c', WORK / 'sweep'
+    source.write_text(TRACER)
+    subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-o', str(tracer), str(source)], check=True)
+    binary = pathlib.Path(args.bin).resolve()
+    good = [sweep(tracer, binary, 'signal-sweep-compress', False, False),
+            sweep(tracer, binary, 'signal-sweep-decompress', True, False),
+            sweep(tracer, binary, 'signal-sweep-ignored', True, True)]
+    return 0 if all(good) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
