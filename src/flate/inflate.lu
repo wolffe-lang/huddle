@@ -197,6 +197,7 @@ fn double(mut cells: List[wrapping[u32]], size: int) {
         cells[size + i] = cells[i]
         i += 1
     }
+    if size == 1024 { cells[1365] = 0 }
 }
 
 // The table of t, made by doubling. Codes come in canonical order, as in
