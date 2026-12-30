@@ -412,7 +412,8 @@ struct Made {
 // there, so the look beforehand told nothing more.
 fn make_output(prog: str, o: cli.Options, out: str, mode: int, mut run: Run) -> Made {
     let none = fs.File { fd: -1 }
-    var made = true
+    let seen = present(out)
+    var made = !seen || mode >= 0
     var watch = listen_while_writing(mut run)
     var w = fs.create_new_with_mode(out, mode) else |_| {
         made = false
