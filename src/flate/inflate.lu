@@ -135,7 +135,7 @@ fn tree(mut t: Tree, lengths: List[int], from: int, to: int, alphabet: int) -> (
             t.starts[n] = at + 1
         }
     }
-    let limit = if alphabet == 1 then 9 else 6
+    let limit = if alphabet == 1 then 11 else 9
     let most = if alphabet == 1 then 11 else if alphabet == 2 then 9 else 7
     t.used = used
     t.look = if longest < limit then longest else limit
