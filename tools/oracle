@@ -1995,18 +1995,13 @@ def last_step_rows():
     packed = both(small_member('a.gz'), small_member('b.gz'))
     out = []
     for step in ('flush', 'close'):
-        for way, setup, argv, names, made in (('compress', two, ['gzip'], ['a', 'b'], '%s.gz'),
-                                              ('decompress', packed, ['gzip', '-d'], ['a.gz', 'b.gz'], '%.1s')):
+        for way, setup, argv, names in (('compress', two, ['gzip'], ['a', 'b']),
+                                        ('decompress', packed, ['gzip', '-d'], ['a.gz', 'b.gz'])):
             for form, options, files in (('plain', [], 1), ('synchronous', ['--synchronous'], 1),
                                          ('two', ['--synchronous'], 2), ('v', ['-v', '--synchronous'], 1),
                                          ('k', ['-k', '--synchronous'], 1)):
                 given = names[:files]
                 kw = dict(failing=step, met=step == 'close' or form != 'plain', compressed=way == 'compress')
-                if step == 'close':
-                    # What happens today: the runtime does not say that a
-                    # close failed.
-                    kw.update(blocked='wolf-lang#1399', expect={'status': 0, 'exists': [made % n for n in given],
-                                                                'absent': [] if form == 'k' else given})
                 out.append(Case('last-%s-%s-%s' % (step, way, form), argv + options + given, setup, **kw))
     return out
 
