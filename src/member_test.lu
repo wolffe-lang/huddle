@@ -92,6 +92,7 @@ fn main() {
     (mut inputs).push(member(none, false, "", 0, 6))
     (mut inputs).push(copy named)
     var page = flate.output_discard()
+    var tables = flate.inflater()
     let statuses = [0, 1, 0, 1, 0, 0]
     for i in 0..inputs.len {
         var one = flate.input_bytes(inputs[i], 4096)
@@ -100,6 +101,7 @@ fn main() {
         let rep = gz.decode_next(
             mut page,
             mut again,
+            mut tables,
             fs.stdout(),
             false,
             "x.gz",

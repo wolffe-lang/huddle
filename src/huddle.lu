@@ -90,6 +90,7 @@ struct Run {
     comp: int,
     made: int,
     overhead: int,
+    tables: flate.Inflater,
 }
 
 // While an output file is written, an interrupt, a termination or a
@@ -144,6 +145,7 @@ fn decompress_stdin(
     let rep = gz.decode_next(
         mut page,
         mut input,
+        mut run.tables,
         fs.stdout(),
         !o.test,
         "stdin",
@@ -458,6 +460,7 @@ fn decompress_file(
         let rep = gz.decode_next(
             mut page,
             mut input,
+            mut run.tables,
             fs.stdout(),
             !o.test,
             shown(path),
@@ -523,6 +526,7 @@ fn decompress_file(
     let rep = gz.decode_next(
         mut page,
         mut input,
+        mut run.tables,
         w,
         true,
         shown(path),
@@ -840,6 +844,7 @@ fn list_input(
     let rep = gz.decode_next(
         mut page,
         mut input,
+        mut run.tables,
         fs.stdout(),
         false,
         label,
@@ -948,7 +953,14 @@ fn main() {
     }
     if o.files.len == 0 { files = ["-"] }
     var read_one = false
-    var run = Run { stop: false, rows: 0, comp: 0, made: 0, overhead: 0 }
+    var run = Run {
+        stop: false,
+        rows: 0,
+        comp: 0,
+        made: 0,
+        overhead: 0,
+        tables: flate.inflater(),
+    }
     // What every operand uses is made once; what one operand makes goes when
     // it is done, so memory does not grow with their number.
     if compress {

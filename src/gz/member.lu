@@ -181,13 +181,15 @@ pub fn decode(
     marker: str,
 ) -> Report {
     var o = flate.output_discard()
-    decode_next(mut o, mut r, out, write, name, verbose, pass, marker)
+    var t = flate.inflater()
+    decode_next(mut o, mut r, mut t, out, write, name, verbose, pass, marker)
 }
 
-/// decode, through an Output that earlier inputs may have used.
+/// decode, through an Output and an Inflater that earlier inputs may have used.
 pub fn decode_next(
     mut o: flate.Output,
     mut r: flate.Input,
+    mut t: flate.Inflater,
     out: fs.File,
     write: bool,
     name: str,
@@ -210,13 +212,14 @@ pub fn decode_next(
         headers: 0,
         late: false,
     }
-    read_members(mut r, out, write, name, verbose, pass, marker, mut rep, mut o)
+    read_members(mut r, mut t, out, write, name, verbose, pass, marker, mut rep, mut o)
     rep.consumed = flate.input_consumed(r)
     rep
 }
 
 fn read_members(
     mut r: flate.Input,
+    mut t: flate.Inflater,
     out: fs.File,
     write: bool,
     name: str,
@@ -327,7 +330,7 @@ fn read_members(
         }
         flate.output_restart(mut o, out, write)
         r.lookahead = true
-        let ok = body(mut r, mut o, mut rep, name, write)
+        let ok = body(mut r, mut t, mut o, mut rep, name, write)
         rep.made += o.made
         if !ok { return }
         count += 1
@@ -396,8 +399,15 @@ fn read_header(
 // One member's deflate stream and trailer; false when reading must stop. A
 // check that fails (crc or length) ends the run only when the bytes are
 // being written: testing and listing go on to the next operand.
-fn body(mut r: flate.Input, mut o: flate.Output, mut rep: Report, name: str, write: bool) -> bool {
-    flate.inflate(mut r, mut o) else |e| match e {
+fn body(
+    mut r: flate.Input,
+    mut t: flate.Inflater,
+    mut o: flate.Output,
+    mut rep: Report,
+    name: str,
+    write: bool,
+) -> bool {
+    flate.inflate_next(mut t, mut r, mut o) else |e| match e {
         truncated => {
             // Everything decoded before the end is written.
             flate.output_flush(mut o) else |_| {}
