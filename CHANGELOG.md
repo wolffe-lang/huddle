@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - The input is no longer deleted when the last step of writing the output
   fails: closing it, or, with `--synchronous`, putting it on the disk. Some
