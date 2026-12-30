@@ -269,7 +269,7 @@ with `--report-only`: native CPU and peaks are observations, not resource
 verdicts. On 2026-12-30 the release build took these multiples of GNU gzip
 1.15's CPU time on those fixtures: on a Linux x86-64 machine 1.0 for
 decompression and 1.5, 1.3 and 1.2 for compression at levels 1, 6 and 9; on
-an Apple silicon one 0.8, and 1.6, 1.3 and 1.2.
+an Apple silicon one 0.8, and 1.6, 1.4 and 1.3.
 `tools/speed-test.py` exercises the measurement and verdict failure paths.
 `tools/memory` retains the separate 4 GiB plus one byte streaming check:
 compressing zeros through a pipe, decompressing the member through another,
