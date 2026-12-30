@@ -307,7 +307,9 @@ the same end and sees a gzip that ignores those signals differ. A case may
 start with signals ignored, as `nohup` does, or with a limit on file size.
 On Linux `tools/signal-sweep` sends a termination at every system call of a
 run over three files, one run for each, and checks that no file is lost and
-no unfinished output stays.
+no unfinished output stays. It does so once more with a file that is passed
+over, and it counts what each further small file costs: huddle looks for a
+signal three times in every file, but prepares for signals once in a run.
 `tools/probe` records GNU
 gzip's own behaviour for review; its observations are not comparisons.
 
