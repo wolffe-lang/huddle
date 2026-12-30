@@ -5,6 +5,14 @@ inflate-root-prefix-work: one table lookup a code, and which codes go bit by
 bit. bits-load-work: how often the input page is loaded from while 1,000,000
 bytes of text are decoded; a word of eight bytes is one load. It may take one
 load a symbol, where a literal or a match is a symbol, block headers and all.
+
+The rest is about what a small file pays before its first symbol. 300 texts of
+100 to 25,000 bytes are packed one by one and read with one set of tables.
+table-store-work: stores into the tables a cell of them; four cells moved
+together are one store. table-turn-work: steps that turn a code round, a coded
+symbol. header-bit-work: single bits read a code length. table-golden: tables
+for 2,000 sets of code lengths, one after the other in the same lists, each
+cell held to a plain reader of the code.
 """
 import argparse
 import os
@@ -84,6 +92,168 @@ fn main() {
 }
 '''.replace('TEXT', str(TEXT))
 
+SMALL = '''//! member: false
+use flate
+
+fn text(n: int, seed: int) -> List[byte] {
+    let words = ["the ", "of ", "a ", "page", "stream ", "in", "table ", "fn ", "let ", "is ", " = ", "code", "\\n", "    ", "(mut ", "literal"]
+    var out = List[byte]()
+    var x = seed
+    while out.len < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        for b in words[x >> 16 & 15].bytes() { if out.len < n { (mut out).push(b) } }
+        if x >> 20 & 7 == 0 && out.len < n { (mut out).push((33 + (x >> 8 & 63)) as byte) }
+    }
+    out
+}
+
+fn main() {
+    var k = flate.kept()
+    var sums = [0, 0, 0, 0, 0, 0]
+    var n = 100
+    for i in 0..300 {
+        region file {
+            let plain = text(n, i + 1)
+            var from = flate.input_bytes(plain, 65536)
+            var packed = flate.bits_bytes()
+            let _ = flate.deflate(mut from, mut packed, 6) else |_| { assert(false); return }
+            flate.bits_flush(mut packed) else |_| { assert(false); return }
+            // Eight bytes follow, as a member's trailer does: with lookahead
+            // the last code is read only while more bits than its own are left.
+            var member = copy packed.collected
+            for _ in 0..8 { (mut member).push(0 as byte) }
+            var r = flate.input_bytes(member, 65536)
+            r.lookahead = true
+            var o = flate.output_discard()
+            flate.read_kept(mut k, mut r, mut o) else |_| { assert(false); return }
+            flate.output_flush(mut o) else |_| { assert(false); return }
+            assert(o.made == plain.len && flate.crc32_value(o.crc) == flate.crc32(plain))
+            for j in 0..4 { sums[j] += r.tables[j] }
+            sums[4] += r.heads
+            sums[5] += r.codes
+        }
+        n = if i % 50 == 49 then 100 else n + n / 9 + 1
+    }
+    print("SMALL {sums[0]} {sums[1]} {sums[2]} {sums[3]} {sums[4]} {sums[5]}")
+}
+'''
+GOLDEN = '''//! member: false
+use flate
+
+fn next(x: int) -> int { (x * 1103515245 + 12345) % 2147483648 }
+
+// What a cell says of a symbol, from RFC 1951 alone.
+fn says(symbol: int, alphabet: int) -> int {
+    if alphabet == 0 { return symbol << 16 }
+    if alphabet == 2 {
+        if symbol > 29 { return 256 + 1024 }
+        var base = 1
+        for k in 0..symbol { base += 1 << (if k < 4 then 0 else k / 2 - 1) }
+        return base << 16 | 256 | (if symbol < 4 then 0 else symbol / 2 - 1) << 4
+    }
+    if symbol < 256 { return symbol << 16 }
+    if symbol == 256 { return 256 + 512 }
+    if symbol > 285 { return 256 + 1024 }
+    if symbol == 285 { return 258 << 16 | 256 }
+    var base = 3
+    for k in 0..symbol - 257 { base += 1 << (if k < 8 then 0 else k / 4 - 1) }
+    base << 16 | 256 | (if symbol < 265 then 0 else (symbol - 257) / 4 - 1) << 4
+}
+
+// The cell for key by reading the code a bit at a time; 0 past width bits.
+fn plainly(lengths: List[int], codes: List[int], key: int, width: int, alphabet: int) -> int {
+    for i in 0..lengths.len {
+        let n = lengths[i]
+        if n == 0 || n > width { continue }
+        var same = true
+        for b in 0..n { if key >> b & 1 != codes[i] >> n - 1 - b & 1 { same = false; break } }
+        if same { return says(i, alphabet) | n }
+    }
+    0
+}
+
+fn main() {
+    var k = flate.kept()
+    var x = 77
+    var ok = true
+    var wide = 0
+    var refused = 0
+    for turn in 0..2000 {
+        region set {
+            x = next(x)
+            let alphabet = 1 + turn % 2
+            let size = if alphabet == 1 then 257 + (x >> 8) % 30 else 1 + (x >> 8) % 30
+            x = next(x)
+            let few = if alphabet == 1 then 40 else size
+            var used = (x >> 8) % (few + 1)
+            // A full code tree: leaves are split until there are enough.
+            var leaves = List[int]()
+            if used == 1 { (mut leaves).push(1) }
+            if used > 1 {
+                (mut leaves).push(0)
+                while leaves.len < used {
+                    x = next(x)
+                    var at = (x >> 8) % leaves.len
+                    if turn % 3 == 0 { at = leaves.len - 1 }
+                    if leaves[at] == 15 { at = 0 }
+                    if leaves[at] == 15 { break }
+                    leaves[at] += 1
+                    let d = leaves[at]
+                    (mut leaves).push(d)
+                }
+            }
+            // One in twenty is no code: a leaf too many, or one too few.
+            if turn % 20 == 7 && leaves.len > 2 { leaves[0] = if turn % 40 == 7 then 1 else leaves[0] + 1 }
+            var lengths = List[int]()
+            for _ in 0..size { (mut lengths).push(0) }
+            for n in leaves {
+                x = next(x)
+                var at = (x >> 8) % size
+                while lengths[at] != 0 { at = (at + 1) % size }
+                lengths[at] = n
+            }
+            var most = 0
+            var left = 1
+            var count = 0
+            var codes = List[int]()
+            for _ in 0..size { (mut codes).push(0) }
+            var code = 0
+            for n in 1..16 {
+                left *= 2
+                for i in 0..size {
+                    if lengths[i] == n {
+                        codes[i] = code
+                        code += 1
+                        left -= 1
+                        count += 1
+                        most = n
+                    }
+                }
+                code *= 2
+                if left < 0 { break }
+            }
+            let lone = count == 1 && most == 1 || count == 0 && alphabet == 2
+            let got = flate.cells_of(mut k, lengths, alphabet)
+            if left != 0 && !lone {
+                refused += 1
+                if got.len != 1 || got[0] != -1 { ok = false }
+            } else {
+                let limit = if alphabet == 1 then 11 else 9
+                let width = if most < limit then most else limit
+                if most > limit { wide += 1 }
+                let cells = if count > 1 || alphabet == 2 && count > 0 then 1 << width else 0
+                let look = if alphabet == 1 then 9 else 6
+                if got.len != cells + 1 || got[0] != (if most < look then most else look) { ok = false }
+                for key in 0..cells {
+                    if ok && got[key + 1] != plainly(lengths, codes, key, width, alphabet) { ok = false }
+                }
+            }
+        }
+    }
+    print("GOLDEN {ok} {wide > 100} {refused > 20}")
+}
+'''
+
 
 def insert(text, anchor, extra):
     if text.count(anchor) != 1:
@@ -112,11 +282,14 @@ def instrument(work):
     stream = insert(stream, 'pub fn read_bit(mut r: Input) -> int ! ReadErrors {', '\n    r.bits += 1')
     stream = after(stream, 'value = value | (r.buf[r.pos]', 'r.loads += 1', 1)
     stream = after(stream, 'let v = r.buf[r.pos] as int >> r.bit & 1', 'r.loads += 1', 1)
+    stream = insert(stream, 'pub struct Input {', '\n    tables: List[int],\n    heads: int,\n    codes: int,')
+    stream = insert(stream, '    Input {', '\n        tables: [0, 0, 0, 0],\n        heads: 0,\n        codes: 0,')
     (flate / 'stream.lu').write_text(stream)
     inflate = (src / 'inflate.lu').read_text()
     # Every load from the page is one of those counted below.
     quick = 'fn quick(' in inflate
-    if inflate.count('r.buf[') != (11 if quick else 2):
+    kept = 'fn double(' in inflate
+    if inflate.count('r.buf[') != (13 if kept else 11 if quick else 2):
         raise ValueError('the input page is loaded from in a place not counted')
     for fn in ('symbol', 'fixed_symbol', 'fixed_distance'):
         at = inflate.index('fn ' + fn + '(')
@@ -124,7 +297,7 @@ def instrument(work):
     # Exclude the code-length alphabet, which is not on the data path.
     inflate = after(inflate, 'let look = if fixed then ', 'r.slow = 0; r.bits = 0', 1)
     inflate = after(inflate, 'let pair = r.buf[', 'r.loads += 2', 1)
-    inflate = after(inflate, 'let entry = root[key]', 'r.peeks += 1', 1)
+    inflate = after(inflate, 'let entry = t.cells[key]' if kept else 'let entry = root[key]', 'r.peeks += 1', 1)
     inflate = after(inflate, 'r.bit = end & 7', 'r.hits += 1', 1)
     inflate = after(inflate, ' put(mut o, (code >> 16)', 'r.symbols += 1', 1)
     inflate = after(inflate, ' put_back(mut o, ', 'r.symbols += 1', 1)
@@ -136,7 +309,87 @@ def instrument(work):
         inflate = after(inflate, 'hold = hold >> (code & 15)', 'r.hits += 1', 3)
         inflate = after(inflate, ' make(mut o.buf, ', 'r.symbols += 1', 2)
         inflate = after(inflate, ' match_span(mut o.buf, ', 'r.symbols += 1', 1)
-    (flate / 'inflate.lu').write_text(inflate)
+    (flate / 'inflate.lu').write_text(tables(inflate, kept))
+
+
+def once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError('counter insertion point changed: ' + old)
+    return text.replace(old, new)
+
+
+def tables(inflate, kept):
+    """Count the work on a block's tables: tally holds stores, turns, coded symbols and cells."""
+    inflate = after(inflate, 'let nl = read_bits(', 'r.bits = 0', 1)
+    inflate = once(inflate, 'r.slow = 0; r.bits = 0',
+                   'if !fixed { r.heads += r.bits; for i in 0..4 { r.tables[i] += lt.tally[i] + dt.tally[i] } }; r.slow = 0; r.bits = 0')
+    inflate = insert(inflate, '\nstruct Tree {', '\n    tally: List[int],')
+    if not kept:
+        inflate = after(inflate, 'let s = symbol(mut r, code_tree)?', 'r.codes += 1', 1)
+        inflate = insert(inflate, 'fn tree(lengths: List[int], alphabet: int) -> Tree ! {invalid} {', '\n    var tally = [0, 0, 0, 0]')
+        inflate = once(inflate, 'root = prefixes(counts, symbols, width, alphabet)',
+                       'root = prefixes(counts, symbols, width, alphabet, mut tally); tally[3] = root.len')
+        inflate = once(inflate, 'Tree { counts: counts,', 'Tree { tally: tally, counts: counts,')
+        inflate = once(inflate, '    alphabet: int,\n) -> List[wrapping[u32]] {', '    alphabet: int,\n    mut tally: List[int],\n) -> List[wrapping[u32]] {')
+        inflate = once(inflate, '{ (mut root).push(0) }', '{ (mut root).push(0); tally[0] += 1 }')
+        inflate = once(inflate, '{ key = key * 2 + (code >> b & 1) }', '{ key = key * 2 + (code >> b & 1); tally[1] += 1 }')
+        inflate = after(inflate, 'root[key] = entry', 'tally[0] += 1', 1)
+        inflate = after(inflate, 'offset += 1', 'tally[2] += 1', 1)
+        inflate, n = re.subn(r'(?m)^        counts: List\[int\]\(\),$', '        tally: [0, 0, 0, 0],\n        counts: List[int](),', inflate)
+        if n != 2:
+            raise ValueError('the fixed tables are made in another way')
+        return inflate + '''
+/// What is kept between streams: nothing.
+pub struct Kept { none: int }
+
+/// A Kept.
+pub fn kept() -> Kept { Kept { none: 0 } }
+
+/// Read a stream.
+pub fn read_kept(mut k: Kept, mut r: Input, mut o: Output) -> () ! InflateErrors {
+    k.none += 1
+    inflate(mut r, mut o)?
+}
+
+/// The look-ahead of a table and its cells, or -1.
+pub fn cells_of(mut k: Kept, lengths: List[int], alphabet: int) -> List[int] {
+    k.none += 1
+    let t = tree(lengths, alphabet) else |_| { return [-1] }
+    var out = [t.look]
+    for c in t.root { (mut out).push(c as int) }
+    out
+}
+'''
+    inflate = after(inflate, 'let two = r.buf[', 'r.loads += 2', 1)
+    inflate = after(inflate, 'let s = length_code(mut r, t.codes)?', 'r.codes += 1', 1)
+    inflate = after(inflate, 'tree(mut t.codes, ', 'r.tables[0] += t.codes.tally[0]; r.tables[1] += t.codes.tally[1]', 1)
+    inflate = once(inflate, '    Tree {\n', '    Tree {\n        tally: [0, 0, 0, 0],\n')
+    inflate = once(inflate, '    for n in 0..16 { t.counts[n] = 0 }', '    for n in 0..16 { t.counts[n] = 0 }\n    for i in 0..4 { t.tally[i] = 0 }')
+    inflate = once(inflate, 'fn double(mut cells: List[wrapping[u32]], size: int) {', 'fn double(mut cells: List[wrapping[u32]], size: int, mut tally: List[int]) {')
+    inflate = once(inflate, 'double(mut t.cells, size)', 'double(mut t.cells, size, mut t.tally)')
+    inflate = once(inflate, '{ (mut t.cells).push(0) }', '{ (mut t.cells).push(0); t.tally[0] += 1 }')
+    inflate = after(inflate, 'cells[d + 3] = ', 'tally[0] += 1', 2)
+    inflate = after(inflate, 'cells[size + i] = cells[i]', 'tally[0] += 1', 1)
+    inflate = after(inflate, 't.cells[0] = 0', 't.tally[0] += 1; t.tally[3] = 1 << t.width', 1)
+    inflate = after(inflate, 't.cells[key] = ', 't.tally[0] += 1', 1)
+    inflate = after(inflate, 'offset += 1', 't.tally[2] += 1', 1)
+    inflate = after(inflate, 'key -= bit', 't.tally[1] += 1', 1)
+    inflate = after(inflate, 'key = key | bit', 't.tally[1] += 1', 1)
+    return inflate + '''
+/// What is kept between streams.
+pub fn kept() -> Inflater { inflater() }
+
+/// Read a stream with what earlier ones left.
+pub fn read_kept(mut k: Inflater, mut r: Input, mut o: Output) -> () ! InflateErrors { inflate_next(mut k, mut r, mut o)? }
+
+/// The look-ahead of a table and its cells, or -1; every set in the same lists.
+pub fn cells_of(mut k: Inflater, lengths: List[int], alphabet: int) -> List[int] {
+    tree(mut k.lit, lengths, 0, lengths.len, alphabet) else |_| { return [-1] }
+    var out = [k.lit.look]
+    if k.lit.width > 0 { for i in 0..1 << k.lit.width { (mut out).push(k.lit.cells[i] as int) } }
+    out
+}
+'''
 
 
 def literal(data):
@@ -156,10 +409,12 @@ def probe(release):
         instrument(work)
         (work / 'probe.lu').write_text(PROBE + '\nfn main() {\n' + '\n'.join(calls) + '\n}\n')
         (work / 'loads.lu').write_text(LOADS)
+        (work / 'small.lu').write_text(SMALL)
+        (work / 'golden.lu').write_text(GOLDEN)
         env = dict(os.environ, SHELL='/bin/sh', HOME=tmp, TMPDIR=tmp, WOLF_STD=str(ROOT / '.wolf-bin/std'))
         flags = ['--release'] if release else []
         said = []
-        for name in ('probe', 'loads'):
+        for name in ('probe', 'loads', 'small', 'golden'):
             subprocess.run([ROOT / '.wolf-bin/wolf', 'build', '--deny-warnings', *flags, name + '.lu', '-o', name],
                            cwd=work, env=env, check=True)
             done = subprocess.run([work / name], cwd=work, env=env, stdout=subprocess.PIPE, text=True)
@@ -170,7 +425,7 @@ def probe(release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true')
-    (code, rows), (lost, count) = probe(parser.parse_args().release)
+    (code, rows), (lost, count), small, golden = probe(parser.parse_args().release)
     # peeks, hits, canonical calls, single-bit reads. With one-byte raw
     # chunks the decoder cannot look two bytes ahead. The long fixture
     # ends with three 15-bit codes; the singleton never has a root.
@@ -196,6 +451,17 @@ def main():
     loads, symbols = map(int, counts.groups()) if counts and lost == 0 else (0, 0)
     heavy = loads > symbols or symbols == 0
     print('%s bits-load-work loads=%d allowed=%d' % ('FAIL' if heavy else 'PASS', loads, symbols))
+    counts = re.fullmatch(r'SMALL (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)', '\n'.join(small[1]))
+    stores, turns, coded, cells, bits, codes = map(int, counts.groups()) if counts and small[0] == 0 else (0,) * 6
+    for name, got, each, most, what in (('table-store-work', stores, cells, .75, 'a cell'),
+                                        ('table-turn-work', turns, coded, 2.5, 'a coded symbol'),
+                                        ('header-bit-work', bits, codes, .5, 'a code length')):
+        good = each > 0 and got <= most * each
+        failed |= not good
+        print('%s %s got=%.3f %s want=at most %.2f' % ('PASS' if good else 'FAIL', name, got / each if each else 0, what, most))
+    good = golden == (0, ['GOLDEN true true true'])
+    failed |= not good
+    print('%s table-golden %s' % ('PASS' if good else 'FAIL', ' '.join(golden[1]) or 'nothing'))
     return int(failed or heavy)
 
 
