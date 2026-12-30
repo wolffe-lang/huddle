@@ -3,31 +3,41 @@
 ## Unreleased
 
 - Release archives carry `THIRD-PARTY-NOTICES`: the licences of the code every program built with wolf contains.
-- Many files in one run now share one set of buffers and tables. On a fixed
-  Linux workload of 1,500 small files, compression takes 21 to 29% of 0.1.1's
-  processor time and decompression 76%, and memory no longer grows with the
-  number of files.
-- Compression compares matches eight bytes at a time. With the change above,
-  large text and source files take 80 to 91% of 0.1.1's processor time, and
-  very repetitive data 45 to 68%. Random bytes gain about 5%, none of it from
-  this change. The compressed bytes are the same at every level.
+- huddle is faster everywhere it was measured, with the same compressed bytes
+  at every level. Processor time as a share of 0.1.1's, on 42 fixed workloads
+  on Linux x86-64, measured before the last change below:
+
+  | Input | Compress, level 1 | Levels 6 and 9 | Decompress, test, list |
+  |---|---|---|---|
+  | Text, 8 MiB | 71% | 73 to 76% | 36 to 38% |
+  | Source code, 8 MiB | 72% | 74 to 76% | 43% |
+  | Mixed, 64 MiB | 73% | 74 to 75% | 37 to 39% |
+  | Random bytes, 8 MiB | 88% | 90% | 26 to 31% |
+  | Repeats, 16 MiB | 46% | 34 to 46% | 43 to 50% |
+  | 1,500 small files | 18% | 24 to 26% | 50 to 57% |
+  | One file of 2 KB | | 79% (level 6) | 97% |
+
+- The aim for decompression was half of 0.1.1's time. When this was measured,
+  two of its 17 workloads were still above that, both with 1,500 small files:
+  decompressing them took 57% and listing them 51%. The last change below is
+  for these.
+- Memory no longer grows with the number of files: compressing those 1,500
+  files peaks at 3.8 MB where 0.1.1 took 1.3 GB, and decompressing them at
+  3.1 MB where it took 65 MB.
+- Many files in one run share one set of buffers and tables.
+- Compression compares matches eight bytes at a time.
 - Reading files, filling the match window, stored blocks, long matches and
-  runs now move eight bytes at a time, and one input page serves a whole run.
-  On the fixed Linux workloads this takes 69 to 75% off decompressing random
-  bytes, 45 to 51% off decompressing very repetitive data, 23 to 31% off
-  compressing it, and 1 to 13% off everything else but files of 2 KB. Peak
-  memory is no higher, and up to 236 KiB lower when decompressing. The
-  compressed bytes are the same at every level.
+  runs move eight bytes at a time, and one input page serves a whole run.
 - Copying a match during decompression may store up to 7 bytes past its end,
-  where the next bytes go anyway, so a short match takes one move. On the
-  fixed Linux workloads this takes another 16 to 18% off decompressing,
-  testing and listing text, source code and mixed data. Many small files,
-  random bytes and compression are unchanged, and so are memory and output.
+  where the next bytes go anyway, so a short match takes one move.
 - Decompression reads coded blocks eight bytes at a time and finds codes of up
   to 11 bits, and distance codes of up to 9, in one lookup each. What is made
   is the same, also from a damaged stream or one cut short.
 - Compression keeps the bits that wait in one word and writes them eight bytes
-  at a time. The compressed bytes are the same at every level.
+  at a time.
+- Decompression makes a block's lookup tables by doubling them, reads its code
+  lengths by lookup, and keeps the tables' memory for the whole run. This
+  matters most for small files.
 
 ## 0.1.1 — 2026-12-18
 
