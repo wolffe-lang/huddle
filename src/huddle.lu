@@ -95,6 +95,7 @@ struct Run {
     tables: flate.Inflater,
     heeded: int,
     watch: int,
+    last: List[byte],
 }
 
 // The signals that take an unfinished output with them, as in GNU gzip: an
@@ -145,7 +146,7 @@ fn stop_listening(watch: int, caught: int, out: str) {
 fn let_signals_be(mut run: Run) {
     let watch = run.watch
     run.watch = 0
-    stop_listening(watch, 0, "")
+    stop_listening(watch, 0, str_from_utf8(run.last) else "")
 }
 
 // The end of an output file, once closed: one that is not whole is removed
@@ -160,6 +161,8 @@ fn end_output(mut run: Run, input: flate.Input, out: str, done: bool, silent: bo
         caught = signal.poll(input.watch) else |_| { 0 }
         if caught == 0 {
             run.watch = input.watch
+            (mut run.last).reset()
+            for v in out.bytes() { (mut run.last).push(v) }
             return
         }
     }
@@ -1036,6 +1039,7 @@ fn main() {
         tables: flate.inflater(),
         heeded: if o.stdout || o.test || o.list then 0 else heeded(),
         watch: 0,
+        last: List[byte](),
     }
     // What every operand uses is made once; what one operand makes goes when
     // it is done, so memory does not grow with their number.
