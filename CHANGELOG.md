@@ -22,12 +22,12 @@
 
   | Input | Compress, level 1 | Levels 6 and 9 | Decompress, test, list |
   |---|---|---|---|
-  | Text, 8 MiB | 71% | 73 to 76% | 34 to 36% |
+  | Text, 8 MiB | 70% | 73 to 76% | 34 to 36% |
   | Source code, 8 MiB | 72% | 74 to 76% | 41% |
   | Mixed, 64 MiB | 73% | 74 to 75% | 35 to 37% |
-  | Random bytes, 8 MiB | 88% | 90 to 91% | 26 to 31% |
-  | Repeats, 16 MiB | 46% | 34 to 46% | 43 to 50% |
-  | 1,500 small files | 19% | 25 to 27% | 42 to 50% |
+  | Random bytes, 8 MiB | 89% | 91% | 26 to 31% |
+  | Repeats, 16 MiB | 46% | 34 to 46% | 43 to 49% |
+  | 1,500 small files | 19% | 25 to 27% | 43 to 50% |
   | One file of 2 KB | | 79% (level 6) | 96% |
 
 - Memory no longer grows with the number of files: compressing those 1,500
